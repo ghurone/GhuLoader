@@ -16,7 +16,7 @@ O console usa o SoC RedKid 2500. O que se descobriu sobre ele está em [docs/](d
 
 | Pasta ROM1 | Opções do jogo (botão C) |
 |---|---|
-| ![Lista de jogos da pasta ROM1, com a capa do Alex Kidd](assets/tela-rom1.png) | ![Opções do Sonic 3: região, velocidade, save e cheats](assets/tela-opcoes.png) |
+| ![Lista de jogos da pasta ROM1, com a capa do Alex Kidd](assets/tela-rom1.png) | ![Opções do Flicky: região, save, cheats e as opções avançadas de clock](assets/tela-opcoes.png) |
 
 | Cheats do Sonic 3 | Pastas do cartão |
 |---|---|
@@ -31,6 +31,14 @@ O console usa o SoC RedKid 2500. O que se descobriu sobre ele está em [docs/](d
 | `configurador/` | programa do PC que prepara o cartão |
 | `docs/` | documentação do hardware e dos formatos |
 | `assets/` | logo e telas |
+
+## Cartão SD
+
+Antes de mexer no cartão, copie tudo dele para o PC e guarde: as ROMs, a pasta `TECTOY` (com o menu original da Tectoy) e, se você já usa o GhuLoader, o `TECTOY/SAVE/RKSAVES.BIN`, que tem todos os saves. Formatar apaga tudo, e o configurador não traz as ROMs de volta.
+
+O cartão precisa estar em FAT32, como os que foram usados nos testes. Nos cartões de até 32 GB, o Windows formata em FAT32. Nos maiores, ele só oferece exFAT, que o GhuLoader não lê; para esses, use um programa que formate em FAT32.
+
+Depois de formatar, crie a pasta `TECTOY/ROM` e, dentro dela, pelo menos uma pasta para os jogos, como `TECTOY/ROM/JOGOS`. Daí em diante o configurador faz o resto: instala o boot loader em `TECTOY/SYS`, cria o arquivo de saves e copia as ROMs.
 
 ## Instalar
 
