@@ -1024,7 +1024,6 @@ class Janela:
     def mostrar_progresso(self):
         """o save que o console gravou para este jogo, no RKSAVES.BIN"""
         cab = ct.cabecalho(self.cartao.rom(self.pasta, self.jogo))
-        s = rksaves.sram(cab)
         try:
             e = self.cartao.saves().achar(cab)
         except OSError:
@@ -1037,7 +1036,7 @@ class Janela:
         self.var_progresso.set(texto)
         self.btn_exportar.state(['!disabled' if tem else 'disabled'])
         self.btn_apagar_save.state(['!disabled' if tem else 'disabled'])
-        self.btn_importar.state(['!disabled' if s else 'disabled'])
+        self.btn_importar.state(['!disabled' if rksaves.pode_importar(cab) else 'disabled'])
 
     def exportar_save(self):
         pasta, jogo = self.pasta, self.jogo
@@ -1115,12 +1114,15 @@ class Janela:
         self.aviso('Analisando o jogo…')
 
         def pronto(r):
-            tipo, n = r
+            tipo, n, ee = r
             textos = {'patch': 'Patch gravado: %d escritas trocadas.' % n,
                       'banco': 'Patch gravado: %d escritas, com a troca de banco do jogo grande.' % n,
                       'word': 'Patch gravado: %d escritas de word avisam o console na hora do save.' % n
                               if n else 'Este jogo já grava sem patch. O console percebe em alguns segundos.',
-                      'eeprom': 'Save em EEPROM: o GhuLoader ainda não sabe imitar esse chip.',
+                      'eeprom': ('Patch gravado: %d escritas nos pinos do EEPROM, que o console passa a '
+                                 'imitar.' % n) if ee and n else
+                                'Save em EEPROM de placa %s: o GhuLoader ainda não imita esse chip.'
+                                % (ee.nome_placa if ee else 'desconhecida'),
                       'sem': 'Este jogo não salva progresso.'}
             self.aviso(textos[tipo])
             self.atualizar_linha(jogo)

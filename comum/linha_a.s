@@ -1,5 +1,5 @@
-| linha_a.s - escrita de byte na SRAM dos jogos (e as de word e os disparos
-| de DMA que o .PAT pede)
+| linha_a.s - escrita de byte na SRAM dos jogos (e as de word, os disparos
+| de DMA e os pinos do EEPROM que o .PAT pede)
 |
 | A SRAM do jogo e a propria SDRAM, que ignora escrita de byte. No PC,
 | configurador/analisar_sram.py acha cada escrita de byte que pode cair na SRAM e
@@ -41,6 +41,40 @@
 	.equ	OP_DMA_L, 18
 	.equ	OP_SRAM_W, 19			| move/clr de word ou long na SRAM
 	.equ	OP_SRAM_L, 20
+
+| EEPROM serial (I2C): estado em EE_EST (EepromEstado de patches.h) e a
+| memoria do chip em EE_DADOS, no espaco do jogo
+	.ifndef	EE_EST
+	.equ	EE_EST, 0x4F1800
+	.equ	EE_DADOS, 0x4F4000
+	.endif
+	.equ	EE_ATIVO, 0
+	.equ	EE_SCL_BIT, 2
+	.equ	EE_SDA_BIT, 4
+	.equ	EE_OUT_BIT, 6
+	.equ	EE_SO_IMPAR, 8			| 1: byte em endereco par nao chega ao chip
+	.equ	EE_ADR_BITS, 10			| 7 (X24C01), 8 ou 16
+	.equ	EE_MASCARA, 12			| tamanho da memoria - 1
+	.equ	EE_PAGINA, 14			| tamanho da pagina de escrita - 1
+	.equ	EE_SDA, 16
+	.equ	EE_SCL, 18
+	.equ	EE_SDA_ANT, 20
+	.equ	EE_SCL_ANT, 22
+	.equ	EE_CICLOS, 24			| bit do byte em curso, 1-8, e 9 no ACK
+	.equ	EE_RW, 26
+	.equ	EE_DEV, 28			| long: bits altos do endereco
+	.equ	EE_PALAVRA, 32
+	.equ	EE_BUFFER, 34
+	.equ	EE_ESTADO, 36
+	.equ	EE_LEITURA, 38			| long: outro endereco que o jogo le (0 = nenhum)
+	.equ	ES_ESPERA, 0
+	.equ	ES_PARADO, 1			| espera o STOP
+	.equ	ES_DISPOSITIVO, 2
+	.equ	ES_PALAVRA7, 3			| X24C01: 7 bits de endereco e o R/W
+	.equ	ES_ALTO, 4
+	.equ	ES_BAIXO, 5
+	.equ	ES_GRAVAR, 6
+	.equ	ES_LER, 7
 
 	.text
 	.globl	linha_a_ini
@@ -207,7 +241,19 @@ la_dma:
 	move.b	E_DMODO(a4), d4
 	move.b	E_DREG(a4), d5
 	bsr	la_endereco_n			| a0 = destino
+	cmpi.b	#OP_SRAM_W, d7			| word nos pinos do EEPROM
+	bne.s	1f
+	tst.w	(EE_EST + EE_ATIVO).l
+	beq.s	1f
+	bsr	la_na_sram
+	bne.s	1f
+	move.b	d0, d1
+	bsr	ee_linhas
 	moveq	#0, d2
+	move.w	60(a6), ccr
+	tst.w	d0
+	bra.s	5f
+1:	moveq	#0, d2
 	cmpi.b	#OP_SRAM_W, d7
 	bcc.s	2f
 	btst	#0, (0xA11100).l		| 0: o barramento ja e do 68000
@@ -344,6 +390,8 @@ la_movep:
 la_escrever:
 	bsr.s	la_na_sram
 	bne.s	3f
+	tst.w	(EE_EST + EE_ATIVO).l
+	bne	ee_byte
 	btst	#0, d2
 	beq.s	1f
 	move.w	-1(a0), d3			| impar: byte baixo da word
@@ -373,9 +421,11 @@ la_na_sram:
 	rts
 
 la_marcar:
+	tst.w	(EE_EST + EE_ATIVO).l		| no EEPROM, quem marca e a gravacao no chip
+	bne.s	1f
 	bsr.s	la_na_sram
 	beq.s	la_sujo
-	rts
+1:	rts
 la_sujo:
 	.ifdef	VIGIA
 	move.w	#1, (VIGIA_DADOS + V_SUJO).l	| residente.s: tem save novo
@@ -483,5 +533,257 @@ la_indice:
 1:	adda.l	d3, a0
 	ext.w	d2
 	adda.w	d2, a0
+	rts
+| -- EEPROM serial (I2C), nos jogos que salvam num 24Cxx e nao em SRAM.
+| A escrita do jogo nos pinos (SCL e SDA) e um passo do protocolo: START,
+| STOP e os bits nas bordas do SCL. O bit que o chip poe no SDA fica gravado
+| no endereco escrito (e no EE_LEITURA), em word: a leitura do jogo e normal,
+| sem patch. So um byte que muda na memoria do chip marca o save sujo.
+
+| byte d1 escrito em a0 (la_escrever)
+ee_byte:
+	tst.w	(EE_EST + EE_SO_IMPAR).l
+	beq.s	ee_linhas
+	move.l	a0, d2
+	btst	#0, d2
+	bne.s	ee_linhas
+	rts
+
+| os pinos no byte d1, escrito em a0
+ee_linhas:
+	movem.l	d0-d5/a0-a2, -(sp)
+	lea	(EE_EST).l, a1
+	move.w	EE_SCL_BIT(a1), d2
+	btst	d2, d1
+	sne	d3
+	andi.w	#1, d3
+	move.w	d3, EE_SCL(a1)
+	move.w	EE_SDA_BIT(a1), d2
+	btst	d2, d1
+	sne	d3
+	andi.w	#1, d3
+	move.w	d3, EE_SDA(a1)
+	bsr.s	ee_passo
+	move.w	EE_SCL(a1), EE_SCL_ANT(a1)
+	move.w	EE_SDA(a1), EE_SDA_ANT(a1)
+	bsr	ee_saida
+	move.w	EE_OUT_BIT(a1), d2
+	lsl.w	d2, d0
+	move.l	a0, d2
+	bclr	#0, d2
+	movea.l	d2, a2
+	move.w	d0, (a2)
+	move.l	EE_LEITURA(a1), d2
+	beq.s	1f
+	bclr	#0, d2
+	movea.l	d2, a2
+	move.w	d0, (a2)
+1:	movem.l	(sp)+, d0-d5/a0-a2
+	rts
+
+| um passo com o SCL e o SDA novos e os de antes
+ee_passo:
+	move.w	EE_ESTADO(a1), d0
+	tst.w	EE_SCL_ANT(a1)
+	bne.s	2f
+	tst.w	EE_SCL(a1)
+	bne	ee_subiu
+	rts
+2:	tst.w	EE_SCL(a1)
+	beq	ee_desceu
+	move.w	EE_SDA_ANT(a1), d2		| SCL alto: o SDA mudando e START ou STOP
+	cmp.w	EE_SDA(a1), d2
+	beq.s	9f
+	tst.w	d2
+	beq.s	3f
+	cmpi.w	#ES_PARADO, d0			| START
+	beq.s	9f
+	clr.w	EE_CICLOS(a1)
+	cmpi.w	#7, EE_ADR_BITS(a1)
+	bne.s	1f
+	clr.w	EE_PALAVRA(a1)
+	move.w	#ES_PALAVRA7, EE_ESTADO(a1)
+	rts
+1:	clr.l	EE_DEV(a1)
+	move.w	#ES_DISPOSITIVO, EE_ESTADO(a1)
+9:	rts
+3:	tst.w	d0				| STOP
+	beq.s	9b
+	move.w	#ES_ESPERA, EE_ESTADO(a1)
+	rts
+
+| SCL 1 -> 0: proximo bit; depois do ACK, o que vem depois do byte
+ee_desceu:
+	cmpi.w	#ES_PARADO, d0
+	bls.s	9f
+	cmpi.w	#9, EE_CICLOS(a1)
+	bcc.s	1f
+	addq.w	#1, EE_CICLOS(a1)
+9:	rts
+1:	move.w	#1, EE_CICLOS(a1)
+	cmpi.w	#ES_PALAVRA7, d0
+	bne.s	2f
+	tst.w	EE_RW(a1)
+	bne.s	5f
+	bra.s	4f
+2:	cmpi.w	#ES_DISPOSITIVO, d0
+	bne.s	3f
+	move.l	EE_DEV(a1), d2
+	move.w	EE_ADR_BITS(a1), d3
+	lsl.l	d3, d2
+	move.l	d2, EE_DEV(a1)
+	tst.w	EE_RW(a1)
+	bne.s	5f
+	clr.w	EE_PALAVRA(a1)
+	move.w	#ES_BAIXO, EE_ESTADO(a1)
+	cmpi.w	#16, d3
+	bne.s	9b
+	move.w	#ES_ALTO, EE_ESTADO(a1)
+	rts
+3:	cmpi.w	#ES_ALTO, d0
+	bne.s	6f
+	move.w	#ES_BAIXO, EE_ESTADO(a1)
+	rts
+6:	cmpi.w	#ES_BAIXO, d0
+	bne.s	9b				| GRAVAR e LER continuam
+4:	clr.w	EE_BUFFER(a1)
+	move.w	#ES_GRAVAR, EE_ESTADO(a1)
+	rts
+5:	move.w	#ES_LER, EE_ESTADO(a1)
+	rts
+
+| SCL 0 -> 1: o chip le o SDA
+ee_subiu:
+	cmpi.w	#ES_PARADO, d0
+	bls.s	9f
+	move.w	EE_CICLOS(a1), d1
+	move.w	EE_SDA(a1), d4
+	cmpi.w	#ES_PALAVRA7, d0
+	bne.s	2f
+	cmpi.w	#8, d1				| 7 bits de endereco e o R/W
+	beq.s	8f
+	bhi.s	9f
+	moveq	#7, d2
+	sub.w	d1, d2
+	lsl.w	d2, d4
+	or.w	d4, EE_PALAVRA(a1)
+9:	rts
+8:	move.w	d4, EE_RW(a1)
+	rts
+2:	cmpi.w	#ES_DISPOSITIVO, d0
+	bne.s	3f
+	cmpi.w	#8, d1				| 1010, 3 bits de endereco e o R/W
+	beq.s	8b
+	bhi.s	9b
+	cmpi.w	#4, d1
+	bls.s	9b
+	moveq	#7, d2
+	sub.w	d1, d2
+	lsl.l	d2, d4
+	or.l	d4, EE_DEV(a1)
+	rts
+3:	cmpi.w	#ES_BAIXO, d0
+	bhi.s	5f
+	cmpi.w	#9, d1				| ALTO ou BAIXO: bits do endereco
+	bcc.s	9b
+	moveq	#8, d2
+	cmpi.w	#ES_BAIXO, d0
+	beq.s	4f
+	moveq	#16, d2
+4:	sub.w	d1, d2
+	moveq	#1, d3
+	lsl.l	d2, d3
+	moveq	#0, d5
+	move.w	EE_MASCARA(a1), d5
+	cmp.l	d3, d5
+	bcc.s	4f
+	move.l	EE_DEV(a1), d5			| bit alem da memoria: sai do endereco do dispositivo
+	lsr.l	#1, d5
+	move.l	d5, EE_DEV(a1)
+	rts
+4:	lsl.l	d2, d4
+	or.w	d4, EE_PALAVRA(a1)
+	rts
+5:	cmpi.w	#ES_LER, d0
+	bne.s	6f
+	cmpi.w	#9, d1				| ACK do jogo: 0 segue, 1 acaba
+	bne.s	9b
+	tst.w	d4
+	beq.s	7f
+	move.w	#ES_PARADO, EE_ESTADO(a1)
+	rts
+7:	move.w	EE_PALAVRA(a1), d2
+	addq.w	#1, d2
+	and.w	EE_MASCARA(a1), d2
+	move.w	d2, EE_PALAVRA(a1)
+	rts
+6:	cmpi.w	#9, d1				| GRAVAR
+	bcc.s	7f
+	moveq	#8, d2
+	sub.w	d1, d2
+	lsl.w	d2, d4
+	or.w	d4, EE_BUFFER(a1)
+	rts
+7:	bsr	ee_endereco			| o byte vai para a memoria do chip
+	move.w	EE_BUFFER(a1), d3
+	cmp.b	(a2), d3
+	beq.s	8f
+	move.l	a2, d2
+	btst	#0, d2
+	beq.s	1f
+	move.w	-1(a2), d5
+	move.b	d3, d5
+	move.w	d5, -1(a2)
+	bra.s	2f
+1:	move.w	(a2), d5
+	ror.w	#8, d5
+	move.b	d3, d5
+	ror.w	#8, d5
+	move.w	d5, (a2)
+2:	bsr	la_sujo
+8:	clr.w	EE_BUFFER(a1)
+	move.w	EE_PAGINA(a1), d3		| proximo endereco, dando a volta na pagina
+	move.w	EE_PALAVRA(a1), d2
+	move.w	d2, d5
+	addq.w	#1, d5
+	and.w	d3, d5
+	not.w	d3
+	and.w	d3, d2
+	or.w	d5, d2
+	move.w	d2, EE_PALAVRA(a1)
+	rts
+
+| a2 = byte da memoria do chip no endereco atual
+ee_endereco:
+	move.l	EE_DEV(a1), d2
+	moveq	#0, d3
+	move.w	EE_PALAVRA(a1), d3
+	or.l	d3, d2
+	move.w	EE_MASCARA(a1), d3
+	and.l	d3, d2
+	lea	(EE_DADOS).l, a2
+	adda.l	d2, a2
+	rts
+
+| d0 = o bit que o chip poe no SDA
+ee_saida:
+	move.w	EE_CICLOS(a1), d1
+	cmpi.w	#ES_LER, EE_ESTADO(a1)
+	bne.s	1f
+	cmpi.w	#9, d1
+	bcc.s	2f
+	bsr.s	ee_endereco
+	moveq	#0, d0
+	move.b	(a2), d0
+	moveq	#8, d2
+	sub.w	d1, d2
+	lsr.w	d2, d0
+	andi.w	#1, d0
+	rts
+1:	cmpi.w	#9, d1				| ACK de um byte recebido
+	bne.s	2f
+	moveq	#0, d0
+	rts
+2:	move.w	EE_SDA(a1), d0
 	rts
 linha_a_fim:

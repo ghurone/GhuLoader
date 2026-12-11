@@ -23,6 +23,7 @@ import capas_cartao as capas  # noqa: E402
 import cheats_cartao as cheats  # noqa: E402
 import patches_cartao as saves  # noqa: E402
 import rksaves  # noqa: E402
+import eeprom  # noqa: E402
 
 EXTENSOES = capas.EXTENSOES
 TIPOS_IMAGEM = [('padrao', 'Padrão do cartão'), ('capa', 'Capa'), ('titulo', 'Tela de título'),
@@ -491,8 +492,16 @@ class Cartao:
     def situacao_save(self, pasta, arq):
         """(curto, explicacao) sem analisar a ROM inteira"""
         c = cabecalho(self.rom(pasta, arq))
+        ee = eeprom.detectar(c)
+        if ee and not ee.suportado:
+            return 'EEPROM', ('Salva num chip EEPROM de placa %s, que o GhuLoader ainda não imita: '
+                              'o jogo roda, mas não salva.' % ee.nome_placa)
         if os.path.exists(self.pat(pasta, arq)):
+            if ee:
+                return 'Patch', 'Salva no cartão: o console imita o chip EEPROM do cartucho.'
             return 'Patch', 'Salva no cartão com o patch de save.'
+        if ee:
+            return 'EEPROM', 'Salva num chip EEPROM. Gere o patch para o console imitar o chip.'
         if c[0x1B0:0x1B2] != b'RA':
             return '', 'Este jogo não salva progresso.'
         ini, fim = struct.unpack('>II', c[0x1B4:0x1BC])
@@ -633,12 +642,13 @@ class Cartao:
     def gerar_patch(self, pasta, arq):
         """(tipo, escritas); grava ou apaga o .PAT"""
         rom = saves.analise.carregar(self.rom(pasta, arq))
-        tipo, escritas, words, trocas, fim = saves.situacao(rom)
+        tipo, escritas, words, trocas, fim, ee = saves.situacao(rom)
         dma = saves.disparos_dma(rom)
         destino = self.pat(pasta, arq)
+        ee = ee if ee and ee.suportado else None
         if escritas or words or trocas or dma:
             os.makedirs(os.path.dirname(destino), exist_ok=True)
-            open(destino, 'wb').write(saves.gerar(rom, escritas, trocas, fim, dma, words)[0])
+            open(destino, 'wb').write(saves.gerar(rom, escritas, trocas, fim, dma, words, ee)[0])
         elif os.path.exists(destino):
             os.remove(destino)
-        return tipo, len(escritas) + len(trocas) + len(words)
+        return tipo, len(escritas) + len(trocas) + len(words), ee

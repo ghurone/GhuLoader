@@ -228,7 +228,7 @@ def transferir(i, estado):
     return estado | {r} if aponta else estado - {r}
 
 
-def analisar_fluxo(rom, sementes_, f, profundidade=PROFUNDIDADE, words=None):
+def analisar_fluxo(rom, sementes_, f, profundidade=PROFUNDIDADE, words=None, words_todas=False):
     """percorre a partir das sementes guardando o estado em cada endereco.
     words: dicionario que recebe as escritas de word da funcao da semente"""
     vistos = {}                     # endereco -> estado ja visto (uniao)
@@ -250,7 +250,7 @@ def analisar_fluxo(rom, sementes_, f, profundidade=PROFUNDIDADE, words=None):
             tipo = escreve_na_sram(i, estado, f)
             if tipo:
                 achados[i.address] = (tipo, i)
-            elif words is not None and prof == profundidade:
+            elif words is not None and (words_todas or prof == profundidade):
                 tipo = grava_word_na_sram(i, estado, f)
                 if tipo:
                     words[i.address] = (tipo, i)
@@ -272,6 +272,16 @@ def analisar_fluxo(rom, sementes_, f, profundidade=PROFUNDIDADE, words=None):
 def analisar_faixa(rom, ini, fim, exato=False):
     """escritas de byte que podem cair em [ini, fim]"""
     return analisar_fluxo(rom, sementes(rom, ini, fim, exato), Faixa(ini, fim, exato))
+
+
+def analisar_eeprom(rom):
+    """escritas de byte e de word nos pinos de um EEPROM ($200000-$3FFFFF).
+    As de word entram em qualquer funcao: o jogo mexe nos pinos pouco, e uma
+    escrita que faltar deixa o chip sem um passo do protocolo."""
+    f = Faixa(0x200000, 0x3FFFFF)
+    words = {}
+    escritas = analisar_fluxo(rom, sementes(rom, 0x200000, 0x3FFFFF), f, words=words, words_todas=True)
+    return escritas, words
 
 
 def analisar(rom):

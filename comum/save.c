@@ -4,6 +4,7 @@
 #include "fat.h"
 #include "sd.h"
 #include "util.h"
+#include "patches.h"
 
 #define SAVE_MAGICA   0x524B5356UL   /* "RKSV" */
 #define DIR_SETORES   32
@@ -118,6 +119,15 @@ static u8 abrir(Sram *s)
 {
     const u8 *c = jogo.cabecalho;
     u8 tipo = (u8)((c[0x1B2] >> 3) & 3);
+    u32 eeprom = patches_eeprom_tam();
+    if (eeprom) {
+        /* a memoria do EEPROM imitado, byte a byte (patches.h) */
+        s->ini = EE_DADOS;
+        s->bruto = s->tam = eeprom;
+        s->passo = 1;
+        s->fase = 0;
+        return abrir_entrada(c, s);
+    }
     if (!save_info(c, &s->ini, &s->bruto)) return SAVE_SEM_SRAM;
     s->passo = tipo >= 2 ? 2 : 1;
     s->fase = tipo == 3;

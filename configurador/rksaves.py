@@ -15,6 +15,8 @@ como o jogo ve, com o outro byte de cada word sobrando.
 import os
 import struct
 
+import eeprom
+
 MAGICA = b'RKSV'
 ENTRADA = 64
 POR_BLOCO = 256
@@ -259,8 +261,21 @@ def criar(caminho, blocos=BLOCOS_NOVO):
 
 
 # -- formatos de arquivo
+def eeprom_imitado(cab):
+    """o Eeprom que o boot loader imita neste jogo, ou None"""
+    ee = eeprom.detectar(cab)
+    return ee if ee and ee.suportado else None
+
+
+def pode_importar(cab):
+    return bool(eeprom_imitado(cab) or (sram(cab) and not eeprom.detectar(cab)))
+
+
 def para_emulador(cab, dados):
-    """o save do cartao como o jogo ve a faixa (o .srm do Genesis Plus GX)"""
+    """o save do cartao como o jogo ve a faixa (o .srm do Genesis Plus GX).
+    Num EEPROM, o .srm e a memoria do chip, byte a byte, como no cartao."""
+    if eeprom.detectar(cab):
+        return dados
     s = sram(cab)
     if not s:
         return dados
@@ -275,6 +290,11 @@ def para_emulador(cab, dados):
 def do_emulador(cab, arquivo):
     """save de emulador (faixa inteira, como o jogo ve) ou ja compacto -> o
     formato do cartao"""
+    ee = eeprom.detectar(cab)
+    if ee:
+        if not ee.suportado:
+            raise ValueError('o GhuLoader ainda não imita o EEPROM deste jogo')
+        return arquivo[:ee.tamanho].ljust(ee.tamanho, b'\xFF')
     s = sram(cab)
     if not s:
         raise ValueError('este jogo não tem SRAM no cabeçalho')

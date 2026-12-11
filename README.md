@@ -5,10 +5,10 @@
 Boot loader para o Mega Drive que a Tectoy lançou em 2017, o console que roda os jogos de um cartão SD. Ele substitui o menu de fábrica (`MDI.BIN`) e tenta deixar o console o mais perto possível de um Mega Drive original:
 
 - clocks do 68000, Z80, PSG e FM medidos e acertados para 100% do original;
-- save em qualquer jogo com SRAM, gravado no cartão na hora em que o jogo salva;
+- save em qualquer jogo com SRAM e nos que salvam num EEPROM das placas Sega, EA e Acclaim de 16 Mbit, gravado no cartão na hora em que o jogo salva;
 - Reset volta ao jogo, como num cartucho;
 - correções gerais para os defeitos do chip (DMA vindo da ROM, DMA fill, Z80 durante o DMA, timers do YM2612), sem lista de jogos;
-- capa ou tela de cada jogo, cheats de Game Genie e Action Replay, e opções por jogo (região, velocidade, save).
+- capa ou tela de cada jogo, cheats de Game Genie e Action Replay, e opções por jogo (região, save e os clocks do 68000, do Z80 e do YM).
 
 O console usa o SoC RedKid 2500. O que se descobriu sobre ele está em [docs/](docs/README.md).
 

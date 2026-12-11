@@ -47,6 +47,17 @@ Jogos que gravam a SRAM com words funcionam sem patch, porque o RK2500 aceita es
 
 Em jogos de mais de 2 MB, a ROM ocupa `$200000`, e o `$A130F1` troca ROM e SRAM nessa faixa. O residente guarda a SRAM em `$4F8000` enquanto ela está fora do lugar.
 
+### EEPROM
+
+Alguns jogos salvam num EEPROM serial (24C01 a 24C65), falando I2C com ele por dois pinos que aparecem num endereço de `$200000-$3FFFFF`. No RK2500 esse endereço é só SDRAM, então o lançador imita o chip:
+
+1. O configurador reconhece o jogo pelo código do cartucho, com a lista de jogos, placas e chips do Genesis Plus GX (`configurador/eeprom.py`). O `.PAT` (versão 3) traz os bits de cada pino e o tipo do chip, e as escritas de byte e de word que o analisador acha nos pinos.
+2. Cada escrita nos pinos passa pelo `linha_a.s`, que anda um passo no protocolo: START e STOP com o SCL alto, um bit em cada borda do SCL, o ACK no nono pulso e a volta do endereço na página de escrita.
+3. O bit que o chip devolveria no SDA fica gravado, em word, no próprio endereço dos pinos. Assim as leituras do jogo saem certas sem patch.
+4. A memória do chip fica em `$4F4000` do espaço do jogo, e o estado em `$4F1800`. O save vai para o `RKSAVES.BIN` como o de SRAM, e o vigia grava quando um byte da memória do chip muda.
+
+Funcionam as placas Sega (SCL no bit 1, SDA no bit 0), EA (bits 6 e 7) e Acclaim de 16 Mbit (SCL no bit 1, SDA escrito no bit 0 e lido no bit 1). As placas Acclaim de 32 Mbit e Codemasters ainda não: na primeira o chip só aparece depois de uma troca de banco com a ROM, e na segunda a leitura passa pelo J-Cart. O teste em `teste_linha_a/` confere o protocolo com oito combinações de placa e chip.
+
 O vigia faz o save chegar ao cartão sem esperar o Reset. O VBlank do jogo passa por ele. Quando a SRAM para de mudar por 30 quadros, o vigia guarda a RAM do jogo, mapeia o lançador de volta e o lançador grava o save no `RKSAVES.BIN`. Depois a RAM volta e o jogo segue. Nos jogos que gravam com words, ele também soma a SRAM aos pedaços, 64 words por quadro depois do VBlank do jogo, para pegar as escritas que o `.PAT` não tem. Depois de cada gravação, a soma recomeça do que foi para o cartão. Os cheats de RAM também são reescritos pelo vigia, a cada quadro.
 
 Para gravar no cartão, o lançador guarda uma cópia de si mesmo em `+$700000` e as somas de cada bloco de 1 KB, e conserta os blocos que a gravação estraga antes de voltar a executá-los ([cartao-sd.md](cartao-sd.md)).
@@ -89,8 +100,9 @@ Todos os números são big-endian, como o 68000 lê.
 |---|---|
 | 0 | `"FPAT"`, versão (1 ou 2), número de entradas |
 | 8 | código do cartucho (14 bytes, de `$180`) e checksum (de `$18E`) |
-| 24 | só na versão 2: fim da faixa da SRAM que o `$A130F1` troca com a ROM (long) e um long livre |
-| 24 ou 32 | por entrada: endereço (long), word original (para conferir) e o descritor de 16 bytes do `linha_a.s` |
+| 24 | versões 2 e 3: fim da faixa da SRAM que o `$A130F1` troca com a ROM (long) e um long livre |
+| 32 | só na versão 3 (EEPROM): bits do SCL, do SDA escrito e do SDA lido, 1 se só o byte ímpar chega ao chip, bits de endereço (7, 8 ou 16), um byte livre, tamanho − 1 e página − 1 (words) e 6 bytes livres |
+| 24, 32 ou 48 | por entrada: endereço (long), word original (para conferir) e o descritor de 16 bytes do `linha_a.s` |
 
 O descritor tem a operação (byte 0), o tamanho da instrução original em bytes (byte 1), modo e registrador da fonte (bytes 2 e 3; 8 é valor em registrador e 9 é sem fonte), modo e registrador do destino (bytes 4 e 5) e as words de extensão da instrução original a partir do byte 6.
 
