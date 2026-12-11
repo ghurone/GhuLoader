@@ -1,0 +1,487 @@
+| linha_a.s - escrita de byte na SRAM dos jogos (e as de word e os disparos
+| de DMA que o .PAT pede)
+|
+| A SRAM do jogo e a propria SDRAM, que ignora escrita de byte. No PC,
+| configurador/analisar_sram.py acha cada escrita de byte que pode cair na SRAM e
+| guarda a instrucao ja decodificada numa tabela; na carga ela vira $Axxx
+| (xxx = indice na tabela). O 68000 desvia pelo vetor 10 e esta rotina faz
+| a instrucao: calcula os enderecos, faz a operacao num registrador com as
+| flags do programa (quem calcula as flags e o proprio 68000) e grava. Na
+| faixa da SRAM a gravacao vira leitura+escrita de word; fora dela e um
+| byte normal, entao uma instrucao que tambem escreve na RAM continua certa.
+|
+| Descritor (16 bytes, gerado por configurador/descritor.py):
+|   0 operacao  1 tamanho da instrucao original em bytes
+|   2 modo e registrador da fonte (8 = valor no registrador, 9 = sem fonte)
+|   4 modo e registrador do destino
+|   6 as words de extensao da instrucao original, na ordem
+| Quadro na pilha: d0-d7 em 0-28, a0-a6 em 32-56, SR em 60, PC em 62.
+
+	.ifndef	LINHA_A_TABELA
+	.equ	LINHA_A_TABELA, 0x4F2000
+	.endif
+	.ifndef	SRAM_INI
+	.equ	SRAM_INI, 0x200000
+	.equ	SRAM_FIM, 0x400000
+	.endif
+
+	.equ	E_OP, 0
+	.equ	E_TAM, 1
+	.equ	E_SMODO, 2
+	.equ	E_SREG, 3
+	.equ	E_DMODO, 4
+	.equ	E_DREG, 5
+	.equ	E_EXT, 6
+
+	.equ	OP_SCC, 13
+	.equ	OP_MOVEP_W, 14
+	.equ	OP_MOVEP_L, 15
+	.equ	OP_BANCO, 16			| escrita em $A130F1 (jogo de mais de 2 MB)
+	.equ	OP_DMA_W, 17			| disparo de DMA (analisar_dma.py)
+	.equ	OP_DMA_L, 18
+	.equ	OP_SRAM_W, 19			| move/clr de word ou long na SRAM
+	.equ	OP_SRAM_L, 20
+
+	.text
+	.globl	linha_a_ini
+	.globl	linha_a_fim
+	.even
+linha_a_ini:
+	movem.l	d0-d7/a0-a6, -(sp)
+	movea.l	sp, a6
+	movea.l	62(a6), a5			| a5 = o $Axxx
+	move.w	(a5), d0
+	andi.l	#0x0fff, d0
+	lsl.l	#4, d0
+	lea	(LINHA_A_TABELA).l, a4
+	adda.l	d0, a4				| a4 = descritor
+	lea	E_EXT(a4), a3			| a3 = proxima word de extensao
+	moveq	#0, d7
+	move.b	E_OP(a4), d7
+	cmpi.b	#OP_BANCO, d7
+	beq	la_banco
+	cmpi.b	#OP_DMA_W, d7
+	bcc	la_dma
+	cmpi.b	#OP_MOVEP_W, d7
+	bcc	la_movep
+
+	bsr	la_fonte			| d0 = byte da fonte
+	move.b	E_DMODO(a4), d4
+	move.b	E_DREG(a4), d5
+	bsr	la_endereco			| a0 = destino
+	move.b	(a0), d1			| ler byte funciona na SDRAM
+	| trecho da operacao: op * 6; o Scc escolhe pela condicao
+	lea	la_ops(pc), a2
+	move.w	d7, d6
+	cmpi.b	#OP_SCC, d7
+	bne.s	1f
+	lea	la_scc(pc), a2
+	moveq	#0, d6
+	move.b	E_SREG(a4), d6
+1:	move.w	d6, d2
+	add.w	d6, d6
+	add.w	d2, d6
+	add.w	d6, d6
+	cmpi.b	#10, d7			| bset/bclr/bchg em byte: bit 0-7
+	bcs.s	2f
+	cmpi.b	#OP_SCC, d7
+	bcc.s	2f
+	andi.b	#7, d0
+2:	move.w	60(a6), ccr			| flags do programa (X entra em negx)
+	jmp	0(a2, d6.w)
+
+la_ops:
+	move.b	d0, d1				| 0 move
+	bra.w	la_gravar
+	clr.b	d1				| 1 clr
+	bra.w	la_gravar
+	or.b	d0, d1				| 2 or
+	bra.w	la_gravar
+	and.b	d0, d1				| 3 and
+	bra.w	la_gravar
+	eor.b	d0, d1				| 4 eor
+	bra.w	la_gravar
+	add.b	d0, d1				| 5 add
+	bra.w	la_gravar
+	sub.b	d0, d1				| 6 sub
+	bra.w	la_gravar
+	not.b	d1				| 7 not
+	bra.w	la_gravar
+	neg.b	d1				| 8 neg
+	bra.w	la_gravar
+	negx.b	d1				| 9 negx
+	bra.w	la_gravar
+	bset	d0, d1				| 10 bset
+	bra.w	la_gravar
+	bclr	d0, d1				| 11 bclr
+	bra.w	la_gravar
+	bchg	d0, d1				| 12 bchg
+	bra.w	la_gravar
+la_scc:
+	st	d1
+	bra.w	la_gravar
+	sf	d1
+	bra.w	la_gravar
+	shi	d1
+	bra.w	la_gravar
+	sls	d1
+	bra.w	la_gravar
+	scc	d1
+	bra.w	la_gravar
+	scs	d1
+	bra.w	la_gravar
+	sne	d1
+	bra.w	la_gravar
+	seq	d1
+	bra.w	la_gravar
+	svc	d1
+	bra.w	la_gravar
+	svs	d1
+	bra.w	la_gravar
+	spl	d1
+	bra.w	la_gravar
+	smi	d1
+	bra.w	la_gravar
+	sge	d1
+	bra.w	la_gravar
+	slt	d1
+	bra.w	la_gravar
+	sgt	d1
+	bra.w	la_gravar
+	sle	d1
+	bra.w	la_gravar
+
+la_gravar:
+	move.w	sr, d2
+	move.b	d2, 61(a6)			| flags novas para o programa
+	bsr	la_escrever
+la_fim:
+	moveq	#0, d0
+	move.b	E_TAM(a4), d0
+	add.l	d0, 62(a6)			| pula a instrucao original inteira
+	movem.l	(sp)+, d0-d7/a0-a6
+	rte
+
+| $A130F1 bit 0: SRAM no lugar do comeco da ROM ($200000). A SDRAM so tem
+| um lugar, entao a SRAM fica guardada em BANCO_GUARDA e as duas trocam.
+la_banco:
+	bsr	la_fonte
+	move.w	60(a6), ccr			| flags como as de um move.b
+	tst.b	d0
+	move.w	sr, d2
+	move.b	d2, 61(a6)
+	.ifdef	VIGIA
+	andi.w	#1, d0
+	cmp.w	(VIGIA_DADOS + V_BANCO).l, d0
+	beq.s	2f
+	move.w	d0, (VIGIA_DADOS + V_BANCO).l
+	lea	(0x200000).l, a0
+	lea	(BANCO_GUARDA).l, a1
+	move.w	(VIGIA_DADOS + V_BANCO_LONGS).l, d1
+	subq.w	#1, d1
+1:	move.l	(a0), d2
+	move.l	(a1), (a0)+
+	move.l	d2, (a1)+
+	dbra	d1, 1b
+2:
+	.endif
+	bra	la_fim
+
+| move.w/move.l (ops impares sao word):
+| 17 e 18, disparo de DMA (analisar_dma.py): no RK2500 o Z80 lendo o
+| barramento durante o DMA corrompe os dois. Para o Z80 (se o jogo ainda
+| nao parou), faz o move na porta do VDP (o 68000 espera o DMA acabar) e
+| solta o Z80.
+| 19 e 20, escrita de word na SRAM: o RK2500 grava normal, so falta avisar
+| o vigia que tem save novo.
+| As flags saem como as do move. Fonte (a7)+ sobe o quadro da excecao: a
+| pilha do programa anda.
+la_dma:
+	ori.w	#0x0700, sr
+	moveq	#2, d6
+	btst	#0, d7
+	bne.s	1f
+	moveq	#4, d6
+1:	bsr	la_dma_fonte			| d0 = valor, d1 = bytes tirados de a7
+	move.w	d1, -(sp)
+	move.b	E_DMODO(a4), d4
+	move.b	E_DREG(a4), d5
+	bsr	la_endereco_n			| a0 = destino
+	moveq	#0, d2
+	cmpi.b	#OP_SRAM_W, d7
+	bcc.s	2f
+	btst	#0, (0xA11100).l		| 0: o barramento ja e do 68000
+	beq.s	2f
+	move.w	#0x100, (0xA11100).l
+	move.w	#255, d3
+3:	btst	#0, (0xA11100).l
+	dbeq	d3, 3b
+	moveq	#1, d2
+2:	move.w	60(a6), ccr
+	cmpi.b	#4, d6
+	bne.s	4f
+	move.l	d0, (a0)
+	tst.l	d0
+	bra.s	5f
+4:	move.w	d0, (a0)
+	tst.w	d0
+5:	move.w	sr, d3
+	move.b	d3, 61(a6)			| N e Z do valor, V e C zerados
+	tst.b	d2
+	beq.s	6f
+	move.w	#0, (0xA11100).l
+6:	cmpi.b	#OP_SRAM_W, d7
+	bcs.s	9f
+	bsr	la_marcar
+9:	move.w	(sp)+, d1
+	moveq	#0, d0
+	move.b	E_TAM(a4), d0
+	add.l	d0, 62(a6)
+	tst.w	d1
+	beq.s	8f
+	lea	66(a6), a0			| sobe d1 bytes o quadro (66 bytes)
+	lea	66(a6, d1.w), a1
+	moveq	#32, d3
+7:	move.w	-(a0), -(a1)
+	dbra	d3, 7b
+	adda.w	d1, sp
+8:	movem.l	(sp)+, d0-d7/a0-a6
+	rte
+| fonte do move de word/long em d0; d1 = bytes tirados da pilha com (a7)+
+la_dma_fonte:
+	move.b	E_SMODO(a4), d4
+	move.b	E_SREG(a4), d5
+	andi.w	#7, d5
+	moveq	#0, d0
+	cmpi.b	#9, d4				| clr
+	beq.s	9f
+	cmpi.b	#3, d4
+	bne.s	1f
+	cmpi.w	#7, d5
+	bne.s	1f
+	lea	66(a6), a0			| (a7)+: topo da pilha do programa
+	bsr.s	la_dma_ler
+	move.w	d6, d1
+	rts
+1:	cmpi.b	#1, d4
+	bhi.s	2f
+	lsl.w	#2, d5
+	move.l	0(a6, d5.w), d0			| Dn
+	tst.b	d4
+	beq.s	9f
+	move.l	32(a6, d5.w), d0		| An (a7: a pilha de antes)
+	cmpi.w	#28, d5
+	bne.s	9f
+	lea	66(a6), a0
+	move.l	a0, d0
+9:	moveq	#0, d1
+	rts
+2:	cmpi.b	#7, d4
+	bne.s	3f
+	cmpi.w	#4, d5
+	bne.s	3f
+	move.w	(a3)+, d0			| imediato
+	cmpi.b	#4, d6
+	bne.s	8f
+	swap	d0
+	move.w	(a3)+, d0
+8:	moveq	#0, d1
+	rts
+3:	bsr.s	la_endereco_n
+	bsr.s	la_dma_ler
+	moveq	#0, d1
+	rts
+la_dma_ler:
+	cmpi.b	#4, d6
+	bne.s	1f
+	move.l	(a0), d0
+	rts
+1:	move.w	(a0), d0
+	rts
+
+| endereco de um acesso de d6 bytes: (An)+ e -(An) andam d6, nao 1
+la_endereco_n:
+	bsr	la_endereco
+	cmpi.b	#3, d4
+	beq.s	1f
+	cmpi.b	#4, d4
+	bne.s	2f
+	move.l	d6, d3				| -(An): la_endereco voltou 1
+	subq.l	#1, d3
+	lsl.w	#2, d5
+	sub.l	d3, 32(a6, d5.w)
+	suba.w	d3, a0
+	rts
+1:	move.l	d6, d3				| (An)+: la_endereco andou 1
+	subq.l	#1, d3
+	lsl.w	#2, d5
+	add.l	d3, 32(a6, d5.w)
+2:	rts
+
+| movep.w/.l Dn,d16(An): bytes do mais alto, em enderecos +2; sem flags
+la_movep:
+	moveq	#0, d0
+	move.b	E_SREG(a4), d0
+	lsl.w	#2, d0
+	move.l	0(a6, d0.w), d4
+	moveq	#0, d5
+	move.b	E_DREG(a4), d5
+	bsr	la_valor_an
+	adda.w	(a3), a0
+	moveq	#3, d6
+	cmpi.b	#OP_MOVEP_L, d7
+	beq.s	1f
+	moveq	#1, d6
+	swap	d4
+1:	rol.l	#8, d4
+	move.b	d4, d1
+	bsr	la_escrever
+	addq.l	#2, a0
+	dbra	d6, 1b
+	bra.w	la_fim
+
+| d1 em (a0); na SRAM, como word
+la_escrever:
+	bsr.s	la_na_sram
+	bne.s	3f
+	btst	#0, d2
+	beq.s	1f
+	move.w	-1(a0), d3			| impar: byte baixo da word
+	move.b	d1, d3
+	move.w	d3, -1(a0)
+	bra.s	la_sujo
+1:	move.w	(a0), d3			| par: byte alto
+	ror.w	#8, d3
+	move.b	d1, d3
+	ror.w	#8, d3
+	move.w	d3, (a0)
+	bra.s	la_sujo
+3:	move.b	d1, (a0)
+	rts
+
+| a0 na SRAM: Z ligado, d2 = endereco de 24 bits
+la_na_sram:
+	move.l	a0, d2
+	andi.l	#0xffffff, d2
+	cmpi.l	#SRAM_INI, d2
+	bcs.s	1f
+	cmpi.l	#SRAM_FIM, d2
+	bcc.s	1f
+	ori.b	#4, ccr
+	rts
+1:	andi.b	#0xfb, ccr
+	rts
+
+la_marcar:
+	bsr.s	la_na_sram
+	beq.s	la_sujo
+	rts
+la_sujo:
+	.ifdef	VIGIA
+	move.w	#1, (VIGIA_DADOS + V_SUJO).l	| residente.s: tem save novo
+	clr.w	(VIGIA_DADOS + V_QUIETOS).l
+	.endif
+	rts
+
+| fonte em d0: 8 = valor pronto no registrador, 9 = nenhuma, 0 = Dn,
+| 7/4 = imediato (byte baixo da word), resto = memoria
+la_fonte:
+	move.b	E_SMODO(a4), d2
+la_fonte_de_novo:
+	move.b	E_SREG(a4), d5
+	cmpi.b	#8, d2
+	bne.s	1f
+	move.b	d5, d0
+	rts
+1:	cmpi.b	#9, d2
+	bne.s	2f
+	rts
+2:	tst.b	d2
+	bne.s	3f
+	andi.w	#7, d5
+	lsl.w	#2, d5
+	move.b	3(a6, d5.w), d0
+	rts
+3:	cmpi.b	#7, d2
+	bne.s	4f
+	cmpi.b	#4, d5
+	bne.s	4f
+	move.w	(a3)+, d0
+	rts
+4:	move.b	d2, d4
+	bsr.s	la_endereco
+	move.b	(a0), d0
+	rts
+
+| valor de An (d5) em a0; a7 e a pilha de antes da excecao
+la_valor_an:
+	andi.w	#7, d5
+	cmpi.w	#7, d5
+	bne.s	1f
+	lea	66(a6), a0
+	rts
+1:	move.w	d5, d3
+	lsl.w	#2, d3
+	movea.l	32(a6, d3.w), a0
+	rts
+
+| endereco efetivo (modo d4, registrador d5) em a0; (An)+ e -(An) mudam o
+| registrador no quadro
+la_endereco:
+	andi.w	#7, d4
+	cmpi.w	#7, d4
+	beq.s	la_modo7
+	bsr.s	la_valor_an
+	move.w	d5, d3
+	lsl.w	#2, d3
+	cmpi.w	#3, d4
+	bne.s	1f
+	addq.l	#1, 32(a6, d3.w)		| (An)+
+	rts
+1:	cmpi.w	#4, d4
+	bne.s	2f
+	subq.l	#1, 32(a6, d3.w)		| -(An)
+	subq.l	#1, a0
+	rts
+2:	cmpi.w	#5, d4
+	bne.s	3f
+	adda.w	(a3)+, a0			| d16(An)
+	rts
+3:	cmpi.w	#6, d4
+	beq.s	la_indice			| d8(An,Xn)
+	rts					| (An)
+la_modo7:
+	andi.w	#7, d5
+	bne.s	1f
+	movea.w	(a3)+, a0			| abs.w
+	rts
+1:	cmpi.w	#1, d5
+	bne.s	2f
+	movea.l	(a3)+, a0			| abs.l
+	rts
+	| relativo ao PC: a base e o endereco da word de extensao no programa
+2:	move.l	a3, d3
+	sub.l	a4, d3
+	subq.l	#E_EXT - 2, d3
+	movea.l	a5, a0
+	adda.l	d3, a0
+	cmpi.w	#2, d5
+	bne.s	la_indice
+	adda.w	(a3)+, a0			| d16(PC)
+	rts
+| d8(base,Xn): word de extensao com D/A, registrador, W/L e deslocamento
+la_indice:
+	move.w	(a3)+, d2
+	move.w	d2, d3
+	rol.w	#4, d3
+	andi.w	#0x0f, d3
+	lsl.w	#2, d3				| d0-d7 e a0-a6 seguidos no quadro
+	move.l	0(a6, d3.w), d3
+	btst	#11, d2
+	bne.s	1f
+	ext.l	d3
+1:	adda.l	d3, a0
+	ext.w	d2
+	adda.w	d2, a0
+	rts
+linha_a_fim:

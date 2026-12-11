@@ -1,0 +1,69 @@
+# GhuLoader
+
+<p align="center"><img src="assets/logo.png" alt="GhuLoader: um cartão SD no slot de um Mega Drive" width="704"></p>
+
+Boot loader para o Mega Drive que a Tectoy lançou em 2017, o console que roda os jogos de um cartão SD. Ele substitui o menu de fábrica (`MDI.BIN`) e tenta deixar o console o mais perto possível de um Mega Drive original:
+
+- clocks do 68000, Z80, PSG e FM medidos e acertados para 100% do original;
+- save em qualquer jogo com SRAM, gravado no cartão na hora em que o jogo salva;
+- Reset volta ao jogo, como num cartucho;
+- correções gerais para os defeitos do chip (DMA vindo da ROM, DMA fill, Z80 durante o DMA, timers do YM2612), sem lista de jogos;
+- capa ou tela de cada jogo, cheats de Game Genie e Action Replay, e opções por jogo (região, velocidade, save).
+
+O console usa o SoC RedKid 2500. O que se descobriu sobre ele está em [docs/](docs/README.md).
+
+## Telas
+
+| Pasta ROM1 | Opções do jogo (botão C) |
+|---|---|
+| ![Lista de jogos da pasta ROM1, com a capa do Alex Kidd](assets/tela-rom1.png) | ![Opções do Sonic 3: região, velocidade, save e cheats](assets/tela-opcoes.png) |
+
+| Cheats do Sonic 3 | Pastas do cartão |
+|---|---|
+| ![Lista de cheats de Action Replay do Sonic 3, com dois ligados](assets/tela-cheats.png) | ![Tela inicial com as pastas ROM1 a ROM6](assets/tela-pastas.png) |
+
+## O que tem aqui
+
+| Pasta | Conteúdo |
+|---|---|
+| `lancador/` | o boot loader, em C e assembly de 68000 |
+| `comum/` | código de baixo nível: cartão SD, FAT, carga do jogo, saves, patches |
+| `configurador/` | programa do PC que prepara o cartão |
+| `docs/` | documentação do hardware e dos formatos |
+| `assets/` | logo e telas |
+
+## Instalar
+
+Baixe o `GhuLoader.exe` do [release mais novo](https://github.com/ghurone/GhuLoader/releases/latest) e abra com o cartão no PC. O botão **Boot loader…** baixa o `MDI.BIN` do mesmo release e grava em `TECTOY/SYS`. O menu que estava lá (o da Tectoy ou o do Neto) vai para `TECTOY/ORIGINAL`, porque o firmware carrega qualquer arquivo `MDI*` que achar em `TECTOY/SYS`. Para voltar ao menu antigo, apague o `MDI.BIN` e mova o original de volta.
+
+Sem o configurador, dá para baixar o `MDI.BIN` do release e copiar à mão, tirando o menu antigo de `TECTOY/SYS`.
+
+O configurador acha o cartão sozinho, ou pergunta onde ele está. Com ele dá para adicionar e remover jogos, escolher a imagem de cada um (baixada do libretro, na versão que você quiser), mudar as opções do botão C, editar os cheats, gerar os patches de save e renomear jogos com o nome oficial. Ao abrir um cartão novo, ele cria o arquivo de saves (`TECTOY/SAVE/RKSAVES.BIN`), com lugar para 1024 jogos. O botão **Saves…** lista os saves do cartão. Dá para exportar cada save como `.srm`, o formato dos emuladores, e trazer para o cartão um save feito num emulador.
+
+## Montar o boot loader
+
+Precisa do [SGDK](https://github.com/Stephane-D/SGDK), só pelas ferramentas de 68000 (gcc, as, ld e objcopy), e de um shell com `make`, como o Git Bash no Windows. O SGDK traz um `make`.
+
+    cd lancador
+    make SGDK=C:/sgdk211
+
+O resultado é `lancador/build/MDI.BIN`.
+
+## Rodar o configurador pelo código
+
+Precisa de Python 3 com Tkinter e dos pacotes de `configurador/requirements.txt`:
+
+    pip install -r configurador/requirements.txt
+    python configurador/GhuLoader.pyw
+
+Para gerar o `GhuLoader.exe`, instale também o PyInstaller e rode `configurador\gerar_exe.bat`. O executável sai em `dist/`.
+
+## Cuidado
+
+O boot do console grava na flash interna qualquer arquivo `BOOT0*` ou `BOOT1*` que achar em `TECTOY/SYS`. É o atualizador da Tectoy, e um arquivo errado ali pode deixar o console sem firmware. O configurador avisa quando acha um arquivo assim. O boot loader nunca escreve na flash.
+
+## Agradecimentos
+
+Ao Esrael L. G. Neto, que documentou o RedKid 2500 no [guia do site dele](https://www.neto-games.com.br/hacking_guides/redkid2500.php) e fez o [Neto Boot Loader](https://www.neto-games.com.br/rom_hack/neto_boot_loader.php) e o [Neto MD-DOS](https://www.neto-games.com.br/neto_md_dos/neto_md_dos.php). O mapa dos registradores, os clocks e boa parte das correções por jogo vieram desse trabalho. O que o GhuLoader faz de outro jeito está em [docs/neto-e-tectoy.md](docs/neto-e-tectoy.md).
+
+As capas e as telas vêm do [libretro-thumbnails](https://github.com/libretro-thumbnails/Sega_-_Mega_Drive_-_Genesis), e os cheats e os nomes dos jogos, do [libretro-database](https://github.com/libretro/libretro-database).

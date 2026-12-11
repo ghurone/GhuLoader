@@ -1,0 +1,15 @@
+# Só o boot loader, o configurador, a documentação e as imagens entram no repositório.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/lancador/
+!/comum/
+!/configurador/
+!/docs/
+!/assets/
+
+build/
+__pycache__/
+*.pyc
+dist/
