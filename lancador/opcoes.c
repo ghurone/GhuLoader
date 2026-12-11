@@ -97,6 +97,21 @@ static u8 passo_68k(u32 op)
     return (op & OP_RAPIDA) ? 0 : PASSO_FIEL;       /* o "68000 rapido" de antes era $0003 */
 }
 
+/* Z80: $0n07 com n de 0 a 9, e o passo 10 e o $0008 (94%), o mais lento
+ * que o Neto usa (so no Wonder Boy in Monster World) */
+#define Z80_ULTIMO 10
+
+static u16 registrador_z80(u8 p)
+{
+    return p < Z80_ULTIMO ? (u16)(p << 8 | 0x07) : 0x0008;
+}
+
+/* o divisor do clock em decimos: byte baixo * 10 + byte alto */
+static u16 divisor_z80(u8 p)
+{
+    return p < Z80_ULTIMO ? (u16)(70 + p) : 80;
+}
+
 static u8 passo_z80(u32 op)
 {
     u8 n = (u8)((op & OP_Z80) >> 8);
@@ -136,7 +151,7 @@ void opcoes_aplicar(u32 op, const u8 *c)
     p = passo_68k(op);
     if (p != PASSO_FIEL) extra(0x001A, (u16)(p << 8 | 0x03));
     p = passo_z80(op);
-    if (p != PASSO_FIEL) extra(0x0012, (u16)(p << 8 | 0x07));
+    if (p != PASSO_FIEL) extra(0x0012, registrador_z80(p));
     if (fm != FM_FIEL) extra(0x1054, fm);
 }
 
@@ -147,7 +162,7 @@ static char buf[32];
  * 100% (medido: $0503 da 100,1%, $0003 117,2%, $0803 92,2%). Os MHz saem
  * dela e do clock original: 7,67 MHz x 35 = 26845, 3,58 MHz x 75 = 26850. */
 static u16 pct_68k(u8 p) { return (u16)((3500 + (30 + p) / 2) / (30 + p)); }
-static u16 pct_z80(u8 p) { return (u16)((7500 + (70 + p) / 2) / (70 + p)); }
+static u16 pct_z80(u8 p) { return (u16)((7500 + divisor_z80(p) / 2) / divisor_z80(p)); }
 static u16 pct_ym(u8 t)  { return (u16)((3100 + t / 2) / t); }
 
 static const char *porcento(u16 v)
@@ -291,8 +306,9 @@ static void explicar_avancado(u8 sel, u32 op, const u8 *c)
              p == 8 ? "O padrão da Tectoy" : p < PASSO_FIEL ? "Menos lentidão" : "Mais lento que o original";
     } else if (sel == A_Z80) {
         p = passo_z80(op);
-        mhz_e_registrador((u16)(26850 / (70 + p)), (u16)(p << 8 | 0x07));
+        mhz_e_registrador((u16)(26850 / divisor_z80(p)), registrador_z80(p));
         l2 = p == PASSO_FIEL ? "Igual a um Mega Drive" : p == 6 ? "O padrão da Tectoy e do Neto" :
+             p == Z80_ULTIMO ? "O mais lento do Neto" :
              "Muda o ritmo do som";
     } else if (sel == A_YM) {
         t = timer_ym(op, c);
@@ -313,7 +329,7 @@ static u32 mudar_avancado(u8 sel, u32 op, s8 passo, const u8 *c)
     s16 v;
     if (sel == A_68K || sel == A_Z80) {
         v = (s16)((sel == A_68K ? passo_68k(op) : passo_z80(op)) - passo);
-        if (v < 0 || v > 9) return op;
+        if (v < 0 || v > (sel == A_68K ? 9 : Z80_ULTIMO)) return op;
         if (sel == A_68K) return com_campo(op & ~OP_RAPIDA, OP_M68K, 4, v == PASSO_FIEL ? 0 : (u8)(v + 1));
         return com_campo(op, OP_Z80, 8, v == PASSO_FIEL ? 0 : (u8)(v + 1));
     }

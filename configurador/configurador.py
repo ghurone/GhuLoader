@@ -521,13 +521,14 @@ class Janela:
         grade = ttk.Frame(a, style='Superficie.TFrame')
         grade.pack(anchor='w', pady=(6, 0))
         notas_68k = {rksaves.PASSO_FIEL: ', igual ao Mega Drive', 0: ', o padrão do Neto', 8: ', o padrão da Tectoy'}
-        notas_z80 = {rksaves.PASSO_FIEL: ', igual ao Mega Drive', 6: ', o padrão da Tectoy e do Neto'}
+        notas_z80 = {rksaves.PASSO_FIEL: ', igual ao Mega Drive', 6: ', o padrão da Tectoy e do Neto',
+                     rksaves.Z80_ULTIMO: ', o mais lento do Neto'}
         caixas = []
         for i, (rotulo, valores) in enumerate((
                 ('68000', ['%d%%  (%s)%s' % (rksaves.pct_68k(p), rksaves.mhz_68k(p), notas_68k.get(p, ''))
                            for p in range(10)]),
                 ('Z80', ['%d%%  (%s)%s' % (rksaves.pct_z80(p), rksaves.mhz_z80(p), notas_z80.get(p, ''))
-                         for p in range(10)]),
+                         for p in range(rksaves.Z80_ULTIMO + 1)]),
                 ('Timers do YM', []))):
             ttk.Label(grade, text=rotulo, style='Superficie.TLabel').grid(row=i, column=0, sticky='w', pady=2)
             caixa = ttk.Combobox(grade, state='readonly', width=40, values=valores)

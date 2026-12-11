@@ -83,12 +83,12 @@ As opções avançadas são os clocks que o Neto mudava por jogo ([clocks-e-som.
 | Opção | Registrador | Faixa |
 |---|---|---|
 | 68000 | `$B0001A` = `$0n03` | n de 0 (117%) a 9 (90%); 5 é o fiel |
-| Z80 | `$B00012` = `$0n07` | n de 0 (107%) a 9 (95%); 5 é o fiel |
+| Z80 | `$B00012` = `$0n07` ou `$0008` | n de 0 (107%) a 9 (95%), e depois o `$0008` (94%), o mais lento que o Neto usa (só no Wonder Boy in Monster World); 5 é o fiel |
 | Timers do YM | byte baixo do `$B01054` | `$14` a `$28`; o automático é `$1F` ou o valor da lista de jogos com voz |
 
 A porcentagem sai da fórmula do registrador, com o valor fiel a 100%. Nos valores medidos ela erra no máximo 0,6 ponto ($0303 dá 106,6% e aparece como 106%).
 
-As opções são um long: bits 0 e 1, a região; bit 3, sem save; bits 4 a 7, o n do 68000 mais 1; bits 8 a 11, o n do Z80 mais 1; bits 12 a 17, o byte do YM. Zero em cada campo é o padrão. O bit 2 é o "68000 rápido" de versões antigas, lido como n = 0.
+As opções são um long: bits 0 e 1, a região; bit 3, sem save; bits 4 a 7, o n do 68000 mais 1; bits 8 a 11, o n do Z80 mais 1 (11 é o `$0008`); bits 12 a 17, o byte do YM. Zero em cada campo é o padrão. O bit 2 é o "68000 rápido" de versões antigas, lido como n = 0.
 
 ## Formatos
 

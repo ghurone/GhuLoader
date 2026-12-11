@@ -8,7 +8,8 @@
 #define OP_RAPIDA     0x04      /* de antes: 68K a $0003. Hoje e o OP_M68K */
 #define OP_SEM_SAVE   0x08
 /* avancado: 0 = padrao. 68K e Z80 guardam o byte alto do clock + 1
- * ($0n03 e $0n07); YM, o byte baixo do $B01054 (clock dos timers) */
+ * ($0n03 e $0n07; no Z80, 11 e o $0008); YM, o byte baixo do $B01054
+ * (clock dos timers) */
 #define OP_M68K       0x000000F0UL
 #define OP_Z80        0x00000F00UL
 #define OP_YM         0x0003F000UL

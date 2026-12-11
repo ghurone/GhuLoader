@@ -42,9 +42,21 @@ def passo_68k(op):
     return n - 1 if n else (0 if op & OP_RAPIDA else PASSO_FIEL)     # o "68000 rapido" de antes
 
 
+Z80_ULTIMO = 10     # o passo 10 e o $0008 (94%), o mais lento que o Neto usa
+
+
 def passo_z80(op):
     n = (op >> 8) & 15
     return n - 1 if n else PASSO_FIEL
+
+
+def registrador_z80(p):
+    return (p << 8 | 0x07) if p < Z80_ULTIMO else 0x0008
+
+
+def divisor_z80(p):
+    """o divisor do clock em decimos: byte baixo * 10 + byte alto"""
+    return 70 + p if p < Z80_ULTIMO else 80
 
 
 def timer_ym(op):
@@ -68,7 +80,7 @@ def pct_68k(p):
 
 
 def pct_z80(p):
-    return (7500 + (70 + p) // 2) // (70 + p)
+    return (7500 + divisor_z80(p) // 2) // divisor_z80(p)
 
 
 def pct_ym(t):
@@ -84,7 +96,7 @@ def mhz_68k(p):
 
 
 def mhz_z80(p):
-    return mhz(26850 // (70 + p))       # 3,58 MHz x 75
+    return mhz(26850 // divisor_z80(p))       # 3,58 MHz x 75
 
 
 def chave(cab):
