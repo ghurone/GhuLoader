@@ -31,6 +31,7 @@ O console usa o SoC RedKid 2500. O que se descobriu sobre ele está em [docs/](d
 | `configurador/` | programa do PC que prepara o cartão |
 | `docs/` | documentação do hardware e dos formatos |
 | `assets/` | logo e telas |
+| [`todo.md`](todo.md) | o que ainda falta fazer |
 
 ## Cartão SD
 

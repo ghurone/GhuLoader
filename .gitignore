@@ -1,8 +1,9 @@
-# Só o boot loader, o configurador, a documentação e as imagens entram no repositório.
+# Só o boot loader, o configurador, a documentação, as imagens e a lista do que falta fazer entram no repositório.
 /*
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/todo.md
 !/lancador/
 !/comum/
 !/configurador/
