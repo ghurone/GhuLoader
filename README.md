@@ -38,7 +38,9 @@ Antes de mexer no cartão, copie tudo dele para o PC e guarde: as ROMs, a pasta 
 
 O cartão precisa estar em FAT32, como os que foram usados nos testes. Nos cartões de até 32 GB, o Windows formata em FAT32. Nos maiores, ele só oferece exFAT, que o GhuLoader não lê; para esses, use um programa que formate em FAT32.
 
-Depois de formatar, crie a pasta `TECTOY/ROM` e, dentro dela, pelo menos uma pasta para os jogos, como `TECTOY/ROM/JOGOS`. Daí em diante o configurador faz o resto: instala o boot loader em `TECTOY/SYS`, cria o arquivo de saves e copia as ROMs.
+Depois de formatar, abra o cartão no configurador. Ele cria as pastas `TECTOY/ROM/JOGOS` e `TECTOY/SYS` e o arquivo de saves, e o botão **Boot loader…** instala o GhuLoader.
+
+Os jogos ficam em pastas dentro de `TECTOY/ROM`, e há dois jeitos de pôr eles lá. O botão **Adicionar jogos…** copia as ROMs e já gera a capa, os cheats e o patch de save de cada uma. Também dá para copiar as ROMs direto para a pasta do cartão, pelo Explorador de Arquivos, e depois clicar em **Preparar a pasta** no configurador, que gera a mesma coisa para os jogos que já estão lá. Sem esse passo os jogos rodam, mas sem capa e sem cheats; os que gravam o save byte a byte não salvam, e alguns ficam sem as correções de DMA, que vêm no mesmo patch.
 
 ## Instalar
 

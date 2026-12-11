@@ -50,6 +50,27 @@ def achar_cartao():
     return ''
 
 
+def formato_do_cartao(raiz):
+    """'FAT32', 'FAT' (FAT16), 'exFAT'... de uma unidade removivel no Windows.
+    None em disco fixo, fora do Windows ou se nao der para saber."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+    unidade = os.path.splitdrive(os.path.abspath(raiz))[0]
+    if not unidade or ctypes.windll.kernel32.GetDriveTypeW(unidade + '\\') != 2:     # DRIVE_REMOVABLE
+        return None
+    nome = ctypes.create_unicode_buffer(32)
+    if not ctypes.windll.kernel32.GetVolumeInformationW(unidade + '\\', None, 0, None, None, None, nome, 32):
+        return None
+    return nome.value
+
+
+def preparar_cartao(raiz, pasta='JOGOS'):
+    """as pastas que o GhuLoader usa, num cartao recem-formatado"""
+    os.makedirs(os.path.join(raiz, 'TECTOY', 'ROM', pasta), exist_ok=True)
+    os.makedirs(os.path.join(raiz, 'TECTOY', 'SYS'), exist_ok=True)
+
+
 def nome_no_menu(arquivo):
     """o mesmo nome_bonito do lancador: sem extensao, sem marcas () [] e
     sem espacos repetidos; nome todo em maiusculas vira Inicial Maiuscula"""

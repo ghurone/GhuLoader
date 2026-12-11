@@ -642,9 +642,24 @@ class Janela:
             self.abrir_cartao(d)
 
     def abrir_cartao(self, raiz):
+        caminho = os.path.normpath(raiz)
+        formato = ct.formato_do_cartao(raiz)
+        if formato and formato not in ('FAT32', 'FAT'):
+            messagebox.showwarning('GhuLoader', 'O cartão em %s está em %s, e o GhuLoader só lê FAT32.\n\n'
+                                   'Copie para o PC o que tem nele, formate o cartão em FAT32 e abra de novo. '
+                                   'A parte "Cartão SD" do README explica como.' % (caminho, formato))
+        novo_cartao = False
         if not os.path.isdir(os.path.join(raiz, 'TECTOY', 'ROM')):
-            messagebox.showerror('GhuLoader', 'Esse lugar não tem a pasta TECTOY/ROM. Escolha a raiz do cartão.')
-            return
+            if not messagebox.askyesno('GhuLoader', '%s não tem a pasta TECTOY/ROM.\n\nSe este é um cartão novo '
+                                       'para o Mega Drive, o GhuLoader cria nele as pastas TECTOY/ROM/JOGOS e '
+                                       'TECTOY/SYS. Criar?' % caminho):
+                return
+            try:
+                ct.preparar_cartao(raiz)
+            except OSError as e:
+                messagebox.showerror('GhuLoader', 'Não deu para criar as pastas: %s' % e)
+                return
+            novo_cartao = True
         self.cartao = ct.Cartao(raiz)
         perigo = self.cartao.arquivos_de_atualizacao()
         if perigo:
@@ -652,13 +667,20 @@ class Janela:
                                    'na memória interna ao ligar. Se não foi você que pôs, apague antes de '
                                    'ligar o console com este cartão.' % ', '.join(perigo))
         novo = self.cartao.criar_saves()
-        caminho = os.path.normpath(raiz)
         self.var_raiz.set('Cartão em %s' % (caminho if len(caminho) <= 28 else '…' + caminho[-26:]))
         self.tk.title('GhuLoader: cartão em %s' % caminho)
         self.var_padrao.set(dict(ct.PADROES)[self.cartao.config['padrao']])
+        if novo_cartao:
+            self.encher_pastas('JOGOS')
+            self.aviso('Pastas criadas. Instale o GhuLoader em Boot loader… e ponha os jogos com Adicionar '
+                       'jogos…, ou copie as ROMs direto para a pasta e use Preparar a pasta.')
+            return
         self.encher_pastas()
         self.vazio('Escolha uma pasta à esquerda.')
-        self.aviso('Cartão aberto, com um arquivo de saves novo.' if novo else 'Cartão aberto.')
+        if not self.cartao.menus_no_sys():
+            self.aviso('Este cartão ainda não tem o GhuLoader. Clique em Boot loader… para instalar.')
+        else:
+            self.aviso('Cartão aberto, com um arquivo de saves novo.' if novo else 'Cartão aberto.')
 
     # -- boot loader: o MDI.BIN do release mais novo no GitHub
     def boot_loader(self):
@@ -702,7 +724,8 @@ class Janela:
         self.pasta = self.lista_pastas.get(sel[0])
         self.encher_jogos()
         self.vazio('Escolha um jogo da lista.' if self.arvore.get_children() else
-                   'Pasta vazia. Use Adicionar jogos para copiar ROMs do PC para ela.')
+                   'Pasta vazia. Use Adicionar jogos para copiar ROMs do PC para ela, ou copie as ROMs '
+                   'direto para a pasta do cartão e use Preparar a pasta.')
 
     def encher_jogos(self):
         self.arvore.delete(*self.arvore.get_children())
