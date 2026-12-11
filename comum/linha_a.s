@@ -67,6 +67,8 @@
 	.equ	EE_BUFFER, 34
 	.equ	EE_ESTADO, 36
 	.equ	EE_LEITURA, 38			| long: outro endereco que o jogo le (0 = nenhum)
+	.equ	EE_ESCRITAS, 42			| contadores, para depurar
+	.equ	EE_GRAVADOS, 44
 	.equ	ES_ESPERA, 0
 	.equ	ES_PARADO, 1			| espera o STOP
 	.equ	ES_DISPOSITIVO, 2
@@ -553,6 +555,7 @@ ee_byte:
 ee_linhas:
 	movem.l	d0-d5/a0-a2, -(sp)
 	lea	(EE_EST).l, a1
+	addq.w	#1, EE_ESCRITAS(a1)
 	move.w	EE_SCL_BIT(a1), d2
 	btst	d2, d1
 	sne	d3
@@ -724,7 +727,8 @@ ee_subiu:
 	lsl.w	d2, d4
 	or.w	d4, EE_BUFFER(a1)
 	rts
-7:	bsr	ee_endereco			| o byte vai para a memoria do chip
+7:	addq.w	#1, EE_GRAVADOS(a1)
+	bsr	ee_endereco			| o byte vai para a memoria do chip
 	move.w	EE_BUFFER(a1), d3
 	cmp.b	(a2), d3
 	beq.s	8f

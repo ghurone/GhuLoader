@@ -266,10 +266,14 @@ u8 jogo_retorno(void)
     if (bilhete.magica != BILHETE_MAGICA || bilhete.end_jogo != jogo.end_jogo)
         return 0;
     sdram_ler(bilhete.end_jogo + 0x100, cab, 256);
+    /* o .PAT acerta o checksum ($18E) na SDRAM; o bilhete tem o original,
+     * que e o da chave do save */
+    cab[0x8E] = bilhete.cab[0x8E];
+    cab[0x8F] = bilhete.cab[0x8F];
     if (memcmp(cab, bilhete.cab, 256) != 0) return 0;
     jogo.tam_jogo = bilhete.tam_jogo;
     jogo.soma = bilhete.soma;
-    memcpy(jogo.cabecalho + 0x100, cab, 256);
+    memcpy(jogo.cabecalho + 0x100, bilhete.cab, 256);
     str_copiar(jogo_caminho, bilhete.caminho, sizeof(jogo_caminho));
     jogo_n_extras = bilhete.n_extras <= JOGO_MAX_EXTRAS ? bilhete.n_extras : 0;
     memcpy(jogo_extras, bilhete.extras, sizeof(jogo_extras));

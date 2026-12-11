@@ -34,6 +34,7 @@ typedef struct {
     u32 dev;
     u16 palavra, buffer, estado;
     u32 leitura;
+    u16 escritas, gravados;       /* contadores, para depurar */
 } EepromEstado;                   /* offsets em linha_a.s */
 /* tamanho da memoria do EEPROM do jogo carregado; 0 = o jogo nao usa */
 u32 patches_eeprom_tam(void);

@@ -88,9 +88,10 @@ static void eeprom_ligar(const u8 *p)
     tam = (u32)e.mascara + 1;
     for (k = 0; k < tam; k += sizeof(ff))
         sdram_escrever(jogo.end_jogo + EE_DADOS + k, ff, min_u32(tam - k, sizeof(ff)));
+    /* fora da ROM: sem jogo_escrever_word, que mexe na soma da imagem */
     repouso = (u16)(1 << e.out_bit);
-    jogo_escrever_word(0x200000UL, repouso);
-    if (e.leitura) jogo_escrever_word(e.leitura & ~1UL, repouso);
+    sdram_escrever(jogo.end_jogo + 0x200000UL, &repouso, 2);
+    if (e.leitura) sdram_escrever(jogo.end_jogo + (e.leitura & ~1UL), &repouso, 2);
 }
 
 /* com_save = 0: so os disparos de DMA (e os pinos do EEPROM). Devolve
