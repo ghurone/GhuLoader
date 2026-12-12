@@ -15,7 +15,7 @@ Formato .CHT (big-endian, ate 4 KB, lido pelo lancador/cheats.c):
       tipo << 24 | endereco, valor
       tipo 0 ROM word, 1 ROM byte, 2 RAM word, 3 RAM byte
 """
-import json
+import functools
 import os
 import re
 import struct
@@ -36,15 +36,12 @@ MAX_CODIGOS = 8
 ROM_WORD, ROM_BYTE, RAM_WORD, RAM_BYTE = range(4)
 
 
+@functools.lru_cache(maxsize=None)
 def lista_db():
-    os.makedirs(CACHE, exist_ok=True)
-    arq = os.path.join(CACHE, 'arvore_db.json')
-    if not os.path.exists(arq):
-        url = 'https://api.github.com/repos/%s/git/trees/master?recursive=1' % REPO
-        open(arq, 'wb').write(urllib.request.urlopen(url, timeout=90).read())
-    arvore = json.load(open(arq, encoding='utf-8'))['tree']
-    return [t['path'][len(PASTA_DB):-4] for t in arvore
-            if t['path'].startswith(PASTA_DB) and t['path'].endswith('.cht')]
+    caminhos = capas.lista_github(REPO, os.path.join('cht', 'cheats.json'),
+                                  lambda p: p.startswith(PASTA_DB) and p.endswith('.cht'),
+                                  os.path.join('cht', 'arvore_db.json'))
+    return [p[len(PASTA_DB):-4] for p in caminhos]
 
 
 def baixar(nome):
@@ -52,7 +49,7 @@ def baixar(nome):
     if not os.path.exists(local):
         url = 'https://raw.githubusercontent.com/%s/master/%s' % (
             REPO, urllib.parse.quote(PASTA_DB + nome + '.cht'))
-        open(local, 'wb').write(urllib.request.urlopen(url, timeout=60).read())
+        capas.gravar(local, urllib.request.urlopen(url, timeout=60).read())
     return open(local, encoding='utf-8', errors='replace').read()
 
 

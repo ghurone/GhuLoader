@@ -6,18 +6,21 @@ Abas: Imagem (capa, telas ou do PC, com previa de como fica no console, e
 a versao do jogo no libretro escolhida a mao), Cheats (ligar, novo, editar,
 remover, buscar no libretro), Save (patch, exportar, importar e apagar o
 save), Opcoes (as do botao C no console) e Cartucho (informacoes, bandeira,
-renomear, remover). Adiciona jogos e prepara a pasta inteira. A janela
-Saves lista todos os saves do cartao. O trabalho pesado roda fora da janela.
+renomear, remover). Adiciona jogos e prepara pastas numa fila, varios
+jogos ao mesmo tempo em processos separados. A janela Saves lista todos os
+saves do cartao. Leitura e rede rodam fora da janela.
 Roda no Windows, Mac e Linux (Python 3 com Tkinter e Pillow).
 
 Uso: python configurador.py [E:/]
 """
+import multiprocessing
 import os
 import queue
 import re
 import sys
-import threading
 import tkinter as tk
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
@@ -35,6 +38,7 @@ PRETO = '#000000'
 CINZA = '#494949'
 VERMELHO = '#DB2400'
 FONTE = FONTE_PEQUENA = FONTE_TITULO = FONTE_JOGO = None     # definidas em fontes()
+LENDO = ('…', '', '', '')       # resumo de um jogo que ainda esta sendo lido
 
 
 def fontes(raiz):
@@ -87,6 +91,23 @@ def tamanho(n):
     return '%d KB' % (n // 1024) if n >= 1024 and n % 1024 == 0 else '%d bytes' % n
 
 
+def resultado(f, volta):
+    """(volta, resultado, erro) de um trabalho que terminou; cancelado nao volta"""
+    if f.cancelled():
+        return None, None, None
+    e = f.exception()
+    return volta, None if e else f.result(), e
+
+
+def com_rolagem(quadro, lista):
+    """lista com barra vertical; a barra entra primeiro para nao ser cortada
+    quando a coluna fica estreita"""
+    rolar = ttk.Scrollbar(quadro, orient='vertical', command=lista.yview)
+    lista.configure(yscrollcommand=rolar.set)
+    rolar.pack(side='right', fill='y')
+    lista.pack(side='left', fill='both', expand=True)
+
+
 class Dica:
     """texto que aparece quando o mouse para em cima do widget"""
 
@@ -135,12 +156,15 @@ class Janela:
         self.jogo = None
         self.janela_saves = None
         self.fotos = {}
+        self.resumos = {}       # (pasta, arquivo) -> (imagem, cheats, save) da lista
+        self.lendo = set()
         fontes(self.tk)
         self.fila = queue.Queue()
-        self.trabalhos = queue.Queue()
+        self.rapidos = ThreadPoolExecutor(max_workers=4)
+        self.preparo = Preparo(self)
         self.estilo()
         self.montar()
-        threading.Thread(target=self.trabalhador, daemon=True).start()
+        self.tk.protocol('WM_DELETE_WINDOW', self.fechar)
         self.tk.after(50, self.receber)
         self.tk.after(60, self.dividir)
         if raiz:
@@ -155,30 +179,31 @@ class Janela:
         self.corpo.sashpos(0, 200)
         self.corpo.sashpos(1, max(largura - 560, 520))
 
-    # trabalho pesado fora da janela
-    def trabalhador(self):
-        while True:
-            funcao, args, volta = self.trabalhos.get()
-            try:
-                r, erro = funcao(*args), None
-            except Exception as e:       # o erro aparece na barra de baixo
-                r, erro = None, e
-            self.fila.put((volta, r, erro))
-
+    # leitura e rede fora da janela; o resultado volta pela fila
     def tarefa(self, funcao, args, volta=None):
-        self.trabalhos.put((funcao, args, volta))
+        f = self.rapidos.submit(funcao, *args)
+        f.add_done_callback(lambda f: self.fila.put(resultado(f, volta)))
 
     def receber(self):
         try:
             while True:
                 volta, r, erro = self.fila.get_nowait()
                 if erro:
-                    self.aviso('Não deu certo: %s' % erro)
+                    self.aviso('Não deu certo: %s' % ct.motivo(erro))
                 elif volta:
                     volta(r)
         except queue.Empty:
             pass
         self.tk.after(50, self.receber)
+
+    def na_janela(self, funcao):
+        """chama funcao() na janela, vindo de outra thread"""
+        self.fila.put((lambda _: funcao(), None, None))
+
+    def fechar(self):
+        self.preparo.encerrar()
+        self.rapidos.shutdown(wait=False, cancel_futures=True)
+        self.tk.destroy()
 
     def aviso(self, texto):
         self.var_status.set(texto)
@@ -203,6 +228,7 @@ class Janela:
                     bordercolor=VERMELHO, lightcolor=VERMELHO, darkcolor=VERMELHO,
                     font=FONTE_TITULO)
         e.map('Principal.TButton', background=[('active', '#B51E00')])
+        e.configure('Rodape.TButton', padding=(10, 0), font=FONTE_PEQUENA)
         e.configure('Treeview', background=SUPERFICIE, fieldbackground=SUPERFICIE, rowheight=24,
                     bordercolor=LINHA, font=FONTE)
         e.map('Treeview', background=[('selected', PRETO)], foreground=[('selected', '#FFFFFF')])
@@ -232,6 +258,9 @@ class Janela:
         ttk.Button(barra, text='Trocar cartão…', command=self.escolher_cartao).pack(side='left', padx=8)
         ttk.Button(barra, text='Boot loader…', command=self.boot_loader).pack(side='right')
         ttk.Button(barra, text='Saves…', command=self.abrir_saves).pack(side='right', padx=8)
+        bt = ttk.Button(barra, text='Preparar todas as pastas', command=self.preparar_tudo)
+        bt.pack(side='right')
+        Dica(bt, 'Gera imagem, cheats e patch de save de todos os jogos do cartão, uma pasta depois da outra')
 
         corpo = ttk.PanedWindow(self.tk, orient='horizontal')
         corpo.pack(fill='both', expand=True, padx=12)
@@ -248,10 +277,7 @@ class Janela:
                                        bg=SUPERFICIE, fg=PRETO, selectbackground=PRETO,
                                        selectforeground='#FFFFFF', relief='flat', highlightthickness=1,
                                        highlightbackground=LINHA, highlightcolor=PRETO, font=FONTE)
-        rolar = ttk.Scrollbar(quadro, orient='vertical', command=self.lista_pastas.yview)
-        self.lista_pastas.configure(yscrollcommand=rolar.set)
-        self.lista_pastas.pack(side='left', fill='both', expand=True)
-        rolar.pack(side='left', fill='y')
+        com_rolagem(quadro, self.lista_pastas)
         self.lista_pastas.bind('<<ListboxSelect>>', self.mudou_pasta)
 
         col_jogos = ttk.Frame(corpo, padding=(10, 0, 0, 0))
@@ -269,16 +295,13 @@ class Janela:
         Dica(bt, 'Refaz imagem, cheats e patch de save de todos os jogos da pasta')
         quadro = ttk.Frame(col_jogos)
         quadro.pack(fill='both', expand=True)
-        self.arvore = ttk.Treeview(quadro, columns=('nome', 'imagem', 'cheats', 'save'), show='headings',
-                                   selectmode='browse')
-        for col, nome, larg in (('nome', 'Jogo', 230), ('imagem', 'Imagem', 100),
-                                ('cheats', 'Cheats', 72), ('save', 'Save', 76)):
+        self.arvore = ttk.Treeview(quadro, columns=('nome', 'imagem', 'cheats', 'save', 'patch'),
+                                   show='headings', selectmode='browse')
+        for col, nome, larg in (('nome', 'Jogo', 230), ('imagem', 'Imagem', 92),
+                                ('cheats', 'Cheats', 64), ('save', 'Save', 62), ('patch', 'Patch', 50)):
             self.arvore.heading(col, text=nome, anchor='w')
             self.arvore.column(col, width=larg, minwidth=40, anchor='w', stretch=col == 'nome')
-        rolar = ttk.Scrollbar(quadro, orient='vertical', command=self.arvore.yview)
-        self.arvore.configure(yscrollcommand=rolar.set)
-        self.arvore.pack(side='left', fill='both', expand=True)
-        rolar.pack(side='left', fill='y')
+        com_rolagem(quadro, self.arvore)
         self.arvore.bind('<<TreeviewSelect>>', self.mudou_jogo)
         self.var_busca.trace_add('write', lambda *_: self.encher_jogos())
         self.tk.bind('<Control-f>', lambda _: self.focar_busca())
@@ -289,9 +312,19 @@ class Janela:
 
         rodape = ttk.Frame(self.tk, padding=(12, 6))
         rodape.pack(fill='x')
+        ttk.Frame(rodape, width=1, height=24).pack(side='left')     # a altura da fila, para nao pular
+        # a fila de preparo: so aparece enquanto tem jogo nela
+        self.quadro_fila = ttk.Frame(rodape)
+        self.var_fila = tk.StringVar()
+        ttk.Label(self.quadro_fila, textvariable=self.var_fila, style='Fraco.TLabel').pack(side='left')
+        self.progresso = ttk.Progressbar(self.quadro_fila, length=180)
+        self.progresso.pack(side='left', padx=8)
+        bt = ttk.Button(self.quadro_fila, text='Parar', style='Rodape.TButton', command=self.preparo.parar)
+        bt.pack(side='left')
+        Dica(bt, 'Tira da fila os jogos que ainda não começaram')
         self.var_status = tk.StringVar()
-        ttk.Label(rodape, textvariable=self.var_status, style='Fraco.TLabel').pack(side='left')
-        self.progresso = ttk.Progressbar(rodape, length=220)     # so aparece durante um trabalho longo
+        self.lbl_status = ttk.Label(rodape, textvariable=self.var_status, style='Fraco.TLabel')
+        self.lbl_status.pack(side='left')
 
     def texto_guia(self, entrada, texto):
         """texto cinza dentro do campo enquanto ele esta vazio"""
@@ -320,13 +353,6 @@ class Janela:
     def focar_busca(self):
         self.busca_campo.focus_set()
         self.busca_campo.select_range(0, 'end')
-
-    def comecar_progresso(self, total):
-        self.progresso.configure(maximum=total, value=0)
-        self.progresso.pack(side='right')
-
-    def acabar_progresso(self):
-        self.progresso.pack_forget()
 
     # -- painel do jogo
     def montar_painel(self):
@@ -437,10 +463,7 @@ class Janela:
         self.lista_cheats.tag_configure('ligado', foreground=VERMELHO)
         self.lista_cheats.tag_configure('grupo', font=FONTE_TITULO)
         self.lista_cheats.tag_configure('vazio', foreground=CINZA)
-        rolar = ttk.Scrollbar(quadro, orient='vertical', command=self.lista_cheats.yview)
-        self.lista_cheats.configure(yscrollcommand=rolar.set)
-        self.lista_cheats.pack(side='left', fill='both', expand=True)
-        rolar.pack(side='left', fill='y')
+        com_rolagem(quadro, self.lista_cheats)
         self.lista_cheats.bind('<Double-1>', lambda _: self.trocar_cheat())
         self.lista_cheats.bind('<space>', lambda _: self.trocar_cheat())
         self.lista_cheats.bind('<Delete>', lambda _: self.remover_cheat())
@@ -661,6 +684,9 @@ class Janela:
                 messagebox.showerror('GhuLoader', 'Não deu para criar as pastas: %s' % e)
                 return
             novo_cartao = True
+        self.preparo.parar(calado=True)
+        self.resumos.clear()
+        self.lendo.clear()
         self.cartao = ct.Cartao(raiz)
         perigo = self.cartao.arquivos_de_atualizacao()
         if perigo:
@@ -732,21 +758,63 @@ class Janela:
         self.arvore.delete(*self.arvore.get_children())
         if not self.pasta or not self.cartao:
             return
-        b = self.busca()
-        for arq in self.cartao.jogos(self.pasta):
+        pasta, b, faltam = self.pasta, self.busca(), []
+        for arq in self.cartao.jogos(pasta):
             nome = ct.nome_no_menu(arq)
             if b and b not in nome.lower() and b not in arq.lower():
                 continue
-            self.arvore.insert('', 'end', iid=arq, values=self.linha_jogo(arq))
+            r = self.resumos.get((pasta, arq))
+            if r is None:
+                faltam.append(arq)
+            self.arvore.insert('', 'end', iid=arq, values=self.linha_jogo(arq, r or LENDO))
+        self.ler_resumos(pasta, faltam)
 
-    def linha_jogo(self, arq):
-        img, cheats, save = self.cartao.resumo(self.pasta, arq)
-        save = {'Patch': 'Com patch', 'Sim': 'Tem save', 'EEPROM': 'EEPROM'}.get(save, '')
-        return ct.nome_no_menu(arq), img, cheats, save
+    @staticmethod
+    def linha_jogo(arq, resumo):
+        return (ct.nome_no_menu(arq),) + tuple(resumo)
 
-    def atualizar_linha(self, arq):
-        if self.arvore.exists(arq):
-            self.arvore.item(arq, values=self.linha_jogo(arq))
+    def ler_resumos(self, pasta, lista):
+        """o resumo de cada jogo vem de varios arquivos do cartao: le fora da
+        janela e preenche a lista aos poucos"""
+        lista = [a for a in lista if (pasta, a) not in self.lendo]
+        if not lista:
+            return
+        self.lendo.update((pasta, a) for a in lista)
+        cartao = self.cartao
+
+        def trabalho():
+            lote = []
+            for k, arq in enumerate(lista):
+                try:
+                    lote.append((arq, cartao.resumo(pasta, arq)))
+                except OSError:
+                    lote.append((arq, None))
+                if len(lote) == 20 or k == len(lista) - 1:
+                    self.na_janela(lambda feitos=lote: self.resumos_lidos(cartao, pasta, feitos))
+                    lote = []
+        self.tarefa(trabalho, ())
+
+    def resumos_lidos(self, cartao, pasta, lote):
+        for arq, r in lote:
+            self.lendo.discard((pasta, arq))
+            if r is not None and cartao is self.cartao:
+                self.mostrar_resumo(pasta, arq, r)
+
+    def mostrar_resumo(self, pasta, arq, r):
+        self.resumos[(pasta, arq)] = r
+        if pasta == self.pasta and self.arvore.exists(arq):
+            self.arvore.item(arq, values=self.linha_jogo(arq, r))
+
+    def atualizar_linha(self, arq, pasta=None):
+        pasta = pasta or self.pasta
+        try:
+            self.mostrar_resumo(pasta, arq, self.cartao.resumo(pasta, arq))
+        except OSError:
+            self.resumos.pop((pasta, arq), None)
+
+    def esquecer(self, arq):
+        """o resumo de um jogo que mudou de nome ou saiu do cartao"""
+        self.resumos.pop((self.pasta, arq), None)
 
     def nova_pasta(self):
         if not self.cartao:
@@ -884,8 +952,7 @@ class Janela:
 
     def gravar_imagem(self, pasta, jogo, depois=None):
         def pronto(ok):
-            if self.pasta == pasta:
-                self.atualizar_linha(jogo)
+            self.atualizar_linha(jogo, pasta)
             if depois:
                 depois(ok)
             elif jogo == self.jogo:
@@ -899,6 +966,7 @@ class Janela:
         self.cartao.config['padrao'] = next(v for v, n in ct.PADROES if n == self.var_padrao.get())
         self.cartao.salvar_config()
         self.aviso('Padrão trocado. Use Preparar a pasta para refazer as imagens.')
+        self.resumos.clear()        # a coluna Imagem mostra o tipo
         self.encher_jogos()
 
     # cheats
@@ -1006,7 +1074,7 @@ class Janela:
         def pronto(n):
             if (pasta, jogo) == (self.pasta, self.jogo):
                 self.carregar_cheats()
-            self.atualizar_linha(jogo)
+            self.atualizar_linha(jogo, pasta)
             self.aviso('%d cheats no cartão.' % n if n else 'O libretro não tem cheats para este jogo.')
         self.tarefa(self.cartao.gerar_cheats, (pasta, jogo), pronto)
 
@@ -1015,6 +1083,9 @@ class Janela:
         curto, det = self.cartao.situacao_save(self.pasta, self.jogo)
         if not curto:
             self.quadro_save.pack_forget()
+            dma = os.path.exists(self.cartao.pat(self.pasta, self.jogo))
+            self.lbl_sem_save.configure(text='Este jogo não salva progresso.' + (
+                ' O patch dele traz só as correções de DMA.' if dma else ''))
             self.lbl_sem_save.pack(anchor='w')
             return
         self.lbl_sem_save.pack_forget()
@@ -1126,8 +1197,8 @@ class Janela:
                                 % (ee.nome_placa if ee else 'desconhecida'),
                       'sem': 'Este jogo não salva progresso.'}
             self.aviso(textos[tipo])
-            self.atualizar_linha(jogo)
-            if jogo == self.jogo:
+            self.atualizar_linha(jogo, pasta)
+            if (pasta, jogo) == (self.pasta, self.jogo):
                 self.mostrar_save()
                 if tipo == 'word' and not n:
                     self.var_save_det.set('Este jogo já grava sem patch. O console percebe em alguns segundos.')
@@ -1183,6 +1254,7 @@ class Janela:
             messagebox.showerror('GhuLoader', 'Não deu para renomear o arquivo: %s' % e)
             return
         if novo != self.jogo:
+            self.esquecer(self.jogo)
             self.jogo = novo
             self.encher_jogos()
             if self.arvore.exists(novo):
@@ -1207,10 +1279,11 @@ class Janela:
             messagebox.showerror('GhuLoader', 'O nome não pode ter \\ / : * ? " < > |')
             return
         try:
-            self.jogo = self.cartao.renomear(self.pasta, self.jogo, novo)
+            antigo, self.jogo = self.jogo, self.cartao.renomear(self.pasta, self.jogo, novo)
         except OSError as e:
             messagebox.showerror('GhuLoader', 'Não deu para renomear: %s' % e)
             return
+        self.esquecer(antigo)
         self.encher_jogos()
         if self.arvore.exists(self.jogo):
             self.arvore.selection_set(self.jogo)
@@ -1225,6 +1298,7 @@ class Janela:
                                            'saem do cartão. O save fica guardado.' % nome):
             return
         self.cartao.remover(self.pasta, self.jogo)
+        self.esquecer(self.jogo)
         self.encher_jogos()
         self.vazio('%s foi removido.' % nome)
 
@@ -1239,59 +1313,195 @@ class Janela:
             title='ROMs para a pasta %s' % self.pasta,
             filetypes=[('ROMs do Mega Drive', '*.bin *.md *.gen *.smd *.zip'), ('Todos', '*.*')])
         if arqs:
-            self.processar(list(arqs), copiar=True)
+            self.preparo.pedir(self.pasta, list(arqs), copiar=True)
 
     def preparar_pasta(self):
         if self.cartao and self.pasta:
-            self.processar(self.cartao.jogos(self.pasta), copiar=False)
+            self.preparo.pedir(self.pasta, self.cartao.jogos(self.pasta), copiar=False)
 
-    def processar(self, lista, copiar):
-        """copia (se for o caso) e gera imagem, cheats e patch de cada jogo"""
-        pasta, total = self.pasta, len(lista)
-        if not total:
-            self.aviso('A pasta não tem jogos.')
+    def preparar_tudo(self):
+        if not self.cartao:
+            self.aviso('Escolha o cartão primeiro.')
             return
-        self.comecar_progresso(total)
-        feitos, erros = [], []
+        for pasta in self.cartao.pastas():
+            jogos = self.cartao.jogos(pasta)
+            if jogos:
+                self.preparo.pedir(pasta, jogos, copiar=False)
 
-        def um(item):
-            """(arquivo, erro): um jogo com problema nao para os outros"""
-            arq = os.path.basename(item)
-            try:
-                arq = self.cartao.adicionar(pasta, item) if copiar else item
-                self.cartao.gerar_imagem(pasta, arq)
-                self.cartao.gerar_cheats(pasta, arq)
-                self.cartao.gerar_patch(pasta, arq)
-                return arq, None
-            except Exception as e:      # noqa: BLE001 (vai para o aviso)
-                return arq, e
+    def jogo_preparado(self, pasta, arq, resumo, novo):
+        """um jogo da fila ficou pronto: a linha dele e, se estiver aberto, o painel"""
+        self.mostrar_resumo(pasta, arq, resumo)
+        if pasta != self.pasta:
+            return
+        if novo and not self.arvore.exists(arq):
+            self.encher_jogos()
+        if arq == self.jogo:
+            self.var_tipo.set(self.cartao.imagem(pasta, arq)['tipo'])
+            self.previa()
+            self.carregar_cheats()
+            self.mostrar_save()
 
-        def pronto(r):
-            arq, erro = r
-            (erros if erro else feitos).append(arq)
-            n = len(feitos) + len(erros)
-            self.progresso.configure(value=n)
-            self.aviso('%s %d de %d: %s' % ('Copiando e preparando' if copiar else 'Preparando',
-                                            n, total, ct.nome_no_menu(arq)))
-            if self.pasta == pasta and not erro:
-                if copiar and not self.arvore.exists(arq):
-                    self.encher_jogos()
-                self.atualizar_linha(arq)
-            if n < total:
-                return
-            self.acabar_progresso()
-            texto = 'Pronto: %d jogos %s.' % (len(feitos), 'adicionados' if copiar else 'preparados')
-            if erros:
-                texto += ' Não deu certo em %d: %s.' % (len(erros), ', '.join(ct.nome_no_menu(a) for a in erros[:3]))
-            self.aviso(texto)
-            if copiar and feitos and self.arvore.exists(feitos[0]):
-                self.arvore.selection_set(feitos[0])
-                self.arvore.see(feitos[0])
-        for item in lista:
-            self.tarefa(um, (item,), pronto)
+    def escolher_jogo(self, pasta, arq):
+        if pasta == self.pasta and self.arvore.exists(arq):
+            self.arvore.selection_set(arq)
+            self.arvore.see(arq)
 
     def rodar(self):
         self.tk.mainloop()
+
+
+class Preparo:
+    """A fila de preparo. Cada pedido (uma pasta, ou os jogos adicionados)
+    entra no fim da fila, e os jogos rodam em varios processos ao mesmo
+    tempo: a analise do patch ocupa o processador, e imagem e cheats esperam
+    a rede."""
+
+    def __init__(self, app):
+        self.app = app
+        self.pedidos = []
+        self.futuros = {}       # (pasta, item) -> trabalho na fila
+        self.processos = None
+        self.listas = 'faltam'  # as listas do libretro: 'faltam', 'baixando' ou 'prontas'
+
+    def pedir(self, pasta, itens, copiar):
+        novos = [i for i in itens if (pasta, i) not in self.futuros]
+        if not novos:
+            self.app.aviso(('A pasta %s já está na fila.' if itens else 'A pasta %s não tem jogos.') % pasta)
+            return
+        itens = novos
+        p = {'pasta': pasta, 'itens': itens, 'copiar': copiar, 'feitos': [], 'erros': [], 'enviado': False}
+        self.pedidos.append(p)
+        for i in itens:
+            self.futuros[(pasta, i)] = None
+        if self.listas == 'prontas':
+            self.enviar()
+        elif self.listas == 'faltam':
+            # baixadas antes, senao cada processo baixaria as suas
+            self.listas = 'baixando'
+            self.app.aviso('Baixando as listas de imagens e cheats do libretro…')
+            f = self.app.rapidos.submit(ct.baixar_listas)
+            f.add_done_callback(lambda f: self.app.na_janela(lambda: self.listas_prontas(f)))
+        self.mostrar()
+
+    def listas_prontas(self, f):
+        """sem as listas a fila segue: o patch nao precisa da rede"""
+        self.listas = 'faltam' if f.exception() else 'prontas'
+        if f.exception():
+            self.app.aviso('Sem as listas do libretro (%s): os jogos ficam sem imagem e cheats.'
+                           % ct.motivo(f.exception()))
+        else:
+            self.app.aviso('')
+        self.enviar()
+
+    def pool(self):
+        if self.processos is None:
+            self.processos = ProcessPoolExecutor(max_workers=max(1, min(6, (os.cpu_count() or 2) - 1)))
+        return self.processos
+
+    def soltar(self):
+        """fila vazia: fecha os processos, que guardam a memoria da analise
+        (o max_tasks_per_child do Python 3.13 trava a fila)"""
+        if self.processos and not self.pedidos:
+            self.processos.shutdown(wait=False)
+            self.processos = None
+
+    def enviar(self):
+        raiz = self.app.cartao.raiz
+        for p in self.pedidos:
+            if p['enviado']:
+                continue
+            p['enviado'] = True
+            for item in p['itens']:
+                try:
+                    f = self.pool().submit(ct.preparar_jogo, raiz, p['pasta'], item, p['copiar'])
+                except RuntimeError:        # processos quebrados: abre outros
+                    self.processos = None
+                    f = self.pool().submit(ct.preparar_jogo, raiz, p['pasta'], item, p['copiar'])
+                self.futuros[(p['pasta'], item)] = f
+                f.add_done_callback(lambda f, p=p, item=item: self.app.na_janela(
+                    lambda: self.terminou(p, item, f)))
+
+    def terminou(self, p, item, f):
+        if self.futuros.get((p['pasta'], item)) is f:
+            del self.futuros[(p['pasta'], item)]
+        if f.cancelled():
+            return
+        try:
+            arq, resumo, erros = f.result()
+        except BrokenProcessPool:
+            arq, resumo, erros = None, None, ['o processo de preparo parou']
+            self.processos = None
+        except Exception as e:      # noqa: BLE001 (vai para o aviso)
+            arq, resumo, erros = None, None, [ct.motivo(e)]
+        if arq and resumo:
+            self.app.jogo_preparado(p['pasta'], arq, resumo, p['copiar'])
+        if p not in self.pedidos:       # parado no meio
+            return
+        nome = ct.nome_no_menu(arq or os.path.basename(item))
+        if erros:
+            p['erros'].append((nome, erros[0]))
+        else:
+            p['feitos'].append(arq)
+        if len(p['feitos']) + len(p['erros']) == len(p['itens']):
+            self.pedidos.remove(p)
+            self.app.aviso(self.relatorio(p))
+            if p['copiar'] and p['feitos']:
+                self.app.escolher_jogo(p['pasta'], min(p['feitos'], key=str.lower))
+            self.soltar()
+        self.mostrar()
+
+    @staticmethod
+    def relatorio(p):
+        n = len(p['feitos'])
+        if p['copiar']:
+            texto = '%d %s em %s.' % (n, 'jogo adicionado' if n == 1 else 'jogos adicionados', p['pasta'])
+        else:
+            texto = 'Pasta %s pronta: %d %s.' % (p['pasta'], n, 'jogo preparado' if n == 1 else 'jogos preparados')
+        if p['erros']:
+            nomes = ', '.join(nome for nome, _ in p['erros'][:3])
+            mais = ' e mais %d' % (len(p['erros']) - 3) if len(p['erros']) > 3 else ''
+            texto += ' Não deu certo em %s%s (%s).' % (nomes, mais, p['erros'][0][1])
+        return texto
+
+    def mostrar(self):
+        a = self.app
+        if not self.pedidos:
+            a.quadro_fila.pack_forget()
+            return
+        atual = self.pedidos[0]
+        n = len(atual['feitos']) + len(atual['erros'])
+        texto = '%s %s: %d de %d' % ('Adicionando em' if atual['copiar'] else 'Preparando', atual['pasta'],
+                                     n, len(atual['itens']))
+        depois = [p['pasta'] for p in self.pedidos[1:]]
+        if depois:
+            texto += '. Na fila: ' + ', '.join(depois[:3])
+            if len(depois) > 3:
+                texto += ' e mais %d' % (len(depois) - 3)
+        a.var_fila.set(texto)
+        total = sum(len(p['itens']) for p in self.pedidos)
+        a.progresso.configure(maximum=total,
+                              value=sum(len(p['feitos']) + len(p['erros']) for p in self.pedidos))
+        if not a.quadro_fila.winfo_manager():
+            a.quadro_fila.pack(side='right', before=a.lbl_status)
+
+    def parar(self, calado=False):
+        """tira da fila o que nao comecou; o que ja esta rodando termina"""
+        if not self.pedidos:
+            return
+        for f in self.futuros.values():
+            if f:
+                f.cancel()
+        self.futuros.clear()
+        self.pedidos.clear()
+        self.soltar()
+        self.mostrar()
+        if not calado:
+            self.app.aviso('Fila parada. Os jogos que já estavam sendo preparados terminam em alguns segundos.')
+
+    def encerrar(self):
+        self.parar(calado=True)
+        if self.processos:
+            self.processos.shutdown(wait=False, cancel_futures=True)
 
 
 class JanelaSaves:
@@ -1325,10 +1535,7 @@ class JanelaSaves:
             self.arvore.heading(col, text=nome, anchor='w')
             self.arvore.column(col, width=larg, minwidth=50, anchor='w', stretch=col == 'jogo')
         self.arvore.bind('<Delete>', lambda _: self.apagar())
-        rolar = ttk.Scrollbar(quadro, orient='vertical', command=self.arvore.yview)
-        self.arvore.configure(yscrollcommand=rolar.set)
-        self.arvore.pack(side='left', fill='both', expand=True)
-        rolar.pack(side='left', fill='y')
+        com_rolagem(quadro, self.arvore)
         self.arvore.bind('<<TreeviewSelect>>', lambda _: self.escolheu())
         self.arvore.bind('<Double-1>', lambda _: self.ir_para())
         self.var_detalhe = tk.StringVar()
@@ -1496,10 +1703,7 @@ class DialogoLibretro:
                                 selectbackground=PRETO, selectforeground='#FFFFFF', relief='flat',
                                 highlightthickness=1, highlightbackground=LINHA, highlightcolor=PRETO,
                                 font=FONTE)
-        rolar = ttk.Scrollbar(quadro, orient='vertical', command=self.lista.yview)
-        self.lista.configure(yscrollcommand=rolar.set)
-        self.lista.pack(side='left', fill='both', expand=True)
-        rolar.pack(side='left', fill='y')
+        com_rolagem(quadro, self.lista)
         self.lista.bind('<<ListboxSelect>>', lambda _: self.escolheu())
         self.lista.bind('<Double-1>', lambda _: self.usar())
 
@@ -1711,4 +1915,5 @@ class DialogoCheat(Dialogo):
 
 
 if __name__ == '__main__':
+    multiprocessing.freeze_support()
     Janela(sys.argv[1] if len(sys.argv) > 1 else ct.achar_cartao()).rodar()

@@ -82,15 +82,26 @@ def nome_no_menu(arquivo):
     return ' '.join(p if ROMANOS.match(p) else p[:1] + p[1:].lower() for p in palavras)
 
 
+_cabecalhos = {}
+
+
 def cabecalho(caminho):
-    """os 512 bytes do cabecalho (desintercala .smd)"""
-    smd = os.path.getsize(caminho) % 0x4000 == 0x200
+    """os 512 bytes do cabecalho (desintercala .smd), guardados enquanto o
+    arquivo nao muda"""
+    st = os.stat(caminho)
+    marca = (st.st_size, st.st_mtime_ns)
+    guardado = _cabecalhos.get(caminho)
+    if guardado and guardado[0] == marca:
+        return guardado[1]
+    smd = st.st_size % 0x4000 == 0x200
     with open(caminho, 'rb') as f:
         d = f.read(0x4200 if smd else 0x200)
     if smd and len(d) >= 0x4200:
         bloco = d[0x200:0x4200]
         d = bytes(b for par in zip(bloco[0x2000:], bloco[:0x2000]) for b in par)
-    return d[:0x200].ljust(0x200, b'\0')
+    d = d[:0x200].ljust(0x200, b'\0')
+    _cabecalhos[caminho] = (marca, d)
+    return d
 
 
 def _texto(c, ini, fim):
@@ -487,26 +498,29 @@ class Cartao:
         lista = ler_cheats(self.cht(pasta, arq))
         on = sum(c['ligado'] for c in lista)
         ch = ('%d de %d' % (on, len(lista)) if on else str(len(lista))) if lista else ''
-        return img, ch, self.situacao_save(pasta, arq)[0]
+        patch = 'Sim' if os.path.exists(self.pat(pasta, arq)) else ''
+        return img, ch, self.situacao_save(pasta, arq)[0], patch
 
     def situacao_save(self, pasta, arq):
-        """(curto, explicacao) sem analisar a ROM inteira"""
+        """('Sim', 'EEPROM' ou '' se nao salva, explicacao) sem analisar a ROM
+        inteira. Jogo sem save tambem pode ter .PAT, so com as correcoes de DMA"""
         c = cabecalho(self.rom(pasta, arq))
+        tem_patch = os.path.exists(self.pat(pasta, arq))
         ee = eeprom.detectar(c)
         if ee and not ee.suportado:
             return 'EEPROM', ('Salva num chip EEPROM de placa %s, que o GhuLoader ainda não imita: '
                               'o jogo roda, mas não salva.' % ee.nome_placa)
-        if os.path.exists(self.pat(pasta, arq)):
-            if ee:
-                return 'Patch', 'Salva no cartão: o console imita o chip EEPROM do cartucho.'
-            return 'Patch', 'Salva no cartão com o patch de save.'
         if ee:
+            if tem_patch:
+                return 'EEPROM', 'Salva no cartão: o console imita o chip EEPROM do cartucho.'
             return 'EEPROM', 'Salva num chip EEPROM. Gere o patch para o console imitar o chip.'
         if c[0x1B0:0x1B2] != b'RA':
             return '', 'Este jogo não salva progresso.'
         ini, fim = struct.unpack('>II', c[0x1B4:0x1BC])
         if fim - ini < 16:
             return 'EEPROM', 'Salva num chip EEPROM, que o GhuLoader ainda não sabe imitar.'
+        if tem_patch:
+            return 'Sim', 'Salva no cartão com o patch de save.'
         return 'Sim', 'Ainda sem patch. Gere o patch para saber se o jogo precisa de um.'
 
     # jogos
@@ -593,8 +607,7 @@ class Cartao:
 
     # o jogo no acervo do libretro: achado sozinho ou escolhido
     def nomes_libretro(self, tipo):
-        prefixo = capas.PASTA_TIPO[tipo] + '/'
-        return [p[len(prefixo):-4] for p in capas.lista_libretro() if p.startswith(prefixo)]
+        return capas.nomes(tipo)
 
     def nome_libretro(self, pasta, arq, tipo):
         """(nome no libretro, True se foi escolhido a mao)"""
@@ -652,3 +665,34 @@ class Cartao:
         elif os.path.exists(destino):
             os.remove(destino)
         return tipo, len(escritas) + len(trocas) + len(words), ee
+
+
+# -- preparo: o configurador roda isto em varios processos ao mesmo tempo
+def baixar_listas():
+    """as listas do libretro, uma vez so, antes de abrir os processos"""
+    capas.lista_libretro()
+    cheats.lista_db()
+    capas.banco_crc()
+
+
+def motivo(e):
+    if isinstance(e, (urllib.error.URLError, TimeoutError)) and not isinstance(e, urllib.error.HTTPError):
+        return 'sem conexão com a internet'
+    return str(e) or type(e).__name__
+
+
+def preparar_jogo(raiz, pasta, item, copiar):
+    """copia a ROM (se for o caso) e gera imagem, cheats e patch; um passo
+    que falha nao impede os outros. -> (arquivo, resumo, erros)"""
+    c = Cartao(raiz)
+    try:
+        arq = c.adicionar(pasta, item) if copiar else item
+    except Exception as e:      # noqa: BLE001 (vai para o aviso)
+        return None, None, [motivo(e)]
+    erros = []
+    for passo in (c.gerar_imagem, c.gerar_cheats, c.gerar_patch):
+        try:
+            passo(pasta, arq)
+        except Exception as e:      # noqa: BLE001
+            erros.append(motivo(e))
+    return arq, c.resumo(pasta, arq), erros

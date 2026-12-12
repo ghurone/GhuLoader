@@ -5,10 +5,12 @@ Para cada ROM em /TECTOY/ROM/<pasta>, acha o jogo no acervo do libretro
 pelo nome do arquivo, baixa a imagem (com cache) e grava
 /TECTOY/CAPAS/<pasta>/<nome sem extensao>.CAP.
 """
+import functools
 import json
 import os
 import re
 import sys
+import threading
 import urllib.parse
 import urllib.request
 import zlib
@@ -32,18 +34,54 @@ EVITAR = ('beta', 'proto', 'virtual console', 'sega channel', 'mini', 'collectio
           'classics', 'smash pack', 'demo', 'sample', 'unl', 'pirate')
 
 
+_trava = threading.RLock()
+_listas = {}
+
+
 def palavras(s):
     return [p for p in re.split(r'[^a-z0-9]+', s.lower()) if p]
 
 
+def gravar(caminho, dados):
+    """grava o arquivo inteiro ou nada: varios processos usam o mesmo cache"""
+    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+    tmp = '%s.%d-%d.tmp' % (caminho, os.getpid(), threading.get_ident())
+    with open(tmp, 'wb') as f:
+        f.write(dados)
+    try:
+        os.replace(tmp, caminho)
+    except PermissionError:     # outro processo esta lendo: o arquivo ja existe
+        os.remove(tmp)
+
+
+def lista_github(repo, arq, filtro, antigo=None):
+    """caminhos do repositorio que passam no filtro. A arvore do GitHub tem
+    megabytes; o cache guarda so a lista filtrada"""
+    with _trava:
+        if arq not in _listas:
+            local = os.path.join(CACHE, arq)
+            try:
+                lista = json.load(open(local, encoding='utf-8'))
+            except (OSError, ValueError):
+                url = 'https://api.github.com/repos/%s/git/trees/master?recursive=1' % repo
+                arvore = json.loads(urllib.request.urlopen(url, timeout=90).read())['tree']
+                lista = [t['path'] for t in arvore if filtro(t['path'])]
+                gravar(local, json.dumps(lista).encode())
+                if antigo and os.path.exists(os.path.join(CACHE, antigo)):
+                    os.remove(os.path.join(CACHE, antigo))      # a arvore inteira, das versoes antigas
+            _listas[arq] = lista
+        return _listas[arq]
+
+
 def lista_libretro():
-    os.makedirs(CACHE, exist_ok=True)
-    arq = os.path.join(CACHE, 'arvore.json')
-    if not os.path.exists(arq):
-        url = 'https://api.github.com/repos/%s/git/trees/master?recursive=1' % REPO
-        open(arq, 'wb').write(urllib.request.urlopen(url, timeout=60).read())
-    arvore = json.load(open(arq, encoding='utf-8'))['tree']
-    return [t['path'] for t in arvore if t['path'].endswith('.png')]
+    return lista_github(REPO, 'imagens.json', lambda p: p.endswith('.png'), 'arvore.json')
+
+
+@functools.lru_cache(maxsize=None)
+def nomes(tipo):
+    """os jogos do acervo com imagem desse tipo"""
+    prefixo = PASTA_TIPO[tipo] + '/'
+    return [p[len(prefixo):-4] for p in lista_libretro() if p.startswith(prefixo)]
 
 
 # regiao no nome do arquivo: "(Japan)", "(J)", "(USA, Europe)", "[U]"...
@@ -113,38 +151,50 @@ def achar(rom, nomes):
 # -- nome No-Intro pelo CRC32 do arquivo (o mesmo nome das imagens e cheats)
 DAT = 'metadat/no-intro/Sega - Mega Drive - Genesis.dat'
 _banco = None
+_crcs = None
 
 
 def banco_crc():
     global _banco
-    if _banco is None:
-        arq = os.path.join(CACHE, 'no-intro.dat')
-        if not os.path.exists(arq):
-            os.makedirs(CACHE, exist_ok=True)
-            url = 'https://raw.githubusercontent.com/libretro/libretro-database/master/' + urllib.parse.quote(DAT)
-            open(arq, 'wb').write(urllib.request.urlopen(url, timeout=120).read())
-        texto = open(arq, encoding='utf-8', errors='replace').read()
-        _banco = {}
-        for nome, corpo in re.findall(r'game \(\s*name "([^"]*)"(.*?)\n\)', texto, re.S):
-            for crc in re.findall(r'crc ([0-9A-Fa-f]{8})', corpo):
-                _banco[crc.upper()] = nome
+    with _trava:
+        if _banco is None:
+            arq = os.path.join(CACHE, 'no-intro.dat')
+            if not os.path.exists(arq):
+                url = 'https://raw.githubusercontent.com/libretro/libretro-database/master/' + urllib.parse.quote(DAT)
+                gravar(arq, urllib.request.urlopen(url, timeout=120).read())
+            texto = open(arq, encoding='utf-8', errors='replace').read()
+            banco = {}
+            for nome, corpo in re.findall(r'game \(\s*name "([^"]*)"(.*?)\n\)', texto, re.S):
+                for crc in re.findall(r'crc ([0-9A-Fa-f]{8})', corpo):
+                    banco[crc.upper()] = nome
+            _banco = banco
     return _banco
+
+
+def ler_json(caminho):
+    try:
+        return json.load(open(caminho, encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
 
 
 def nome_no_intro(caminho):
     """nome do jogo pelo CRC (com cache por tamanho e data); None se nao conhecido"""
+    global _crcs
     arq = os.path.join(CACHE, 'crcs.json')
-    try:
-        crcs = json.load(open(arq, encoding='utf-8'))
-    except (OSError, ValueError):
-        crcs = {}
     st = os.stat(caminho)
     chave = '%s|%d|%d' % (os.path.abspath(caminho), st.st_size, int(st.st_mtime))
-    if chave not in crcs:
-        crcs[chave] = '%08X' % (zlib.crc32(open(caminho, 'rb').read()) & 0xFFFFFFFF)
-        os.makedirs(CACHE, exist_ok=True)
-        json.dump(crcs, open(arq, 'w', encoding='utf-8'))
-    return banco_crc().get(crcs[chave])
+    with _trava:
+        if _crcs is None:
+            _crcs = ler_json(arq)
+        crc = _crcs.get(chave)
+    if crc is None:
+        crc = '%08X' % (zlib.crc32(open(caminho, 'rb').read()) & 0xFFFFFFFF)
+        with _trava:
+            _crcs.update(ler_json(arq))     # o que os outros processos gravaram
+            _crcs[chave] = crc
+            gravar(arq, json.dumps(_crcs).encode())
+    return banco_crc().get(crc)
 
 
 def nome_arquivo_libretro(nome):
@@ -170,13 +220,12 @@ def baixar(caminho_repo):
     conteudo e o nome de outra imagem na mesma pasta)"""
     local = os.path.join(CACHE, caminho_repo.replace('/', os.sep))
     if not os.path.exists(local) or open(local, 'rb').read(4) != PNG:
-        os.makedirs(os.path.dirname(local), exist_ok=True)
         url = 'https://raw.githubusercontent.com/%s/master/%s' % (REPO, urllib.parse.quote(caminho_repo))
         dados = urllib.request.urlopen(url, timeout=60).read()
         if not dados.startswith(PNG) and len(dados) < 300:
             alvo = os.path.dirname(caminho_repo) + '/' + os.path.basename(dados.decode('utf-8').strip())
             return baixar(alvo)
-        open(local, 'wb').write(dados)
+        gravar(local, dados)
     return local
 
 
@@ -187,9 +236,8 @@ def main():
         tipo = sys.argv[sys.argv.index('--tipo') + 1]
         args.remove(tipo)
     raiz, pastas = args[0], args[1:]
-    todos = lista_libretro()
     pasta_tipo = PASTA_TIPO[tipo] + '/'
-    nomes = [p[len(pasta_tipo):-4] for p in todos if p.startswith(pasta_tipo)]
+    do_tipo = nomes(tipo)
     for pasta in pastas:
         origem = os.path.join(raiz, 'TECTOY', 'ROM', pasta)
         destino = os.path.join(raiz, 'TECTOY', 'CAPAS', pasta)
@@ -198,7 +246,7 @@ def main():
             nome, ext = os.path.splitext(arq)
             if ext.lower() not in EXTENSOES:
                 continue
-            jogo = achar_rom(os.path.join(origem, arq), nomes)
+            jogo = achar_rom(os.path.join(origem, arq), do_tipo)
             if not jogo:
                 print('%-6s %-32s sem imagem no libretro' % (pasta, nome))
                 continue
