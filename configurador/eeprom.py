@@ -59,6 +59,11 @@ JOGOS = [
     ('T-120096', 'codemasters', '24C16'),  # Micro Machines 2
     ('T-120146', 'codemasters', '24C65'),  # Brian Lara Cricket 96, Shane Warne Cricket
 ]
+# Codemasters com "00000000" no codigo: primeiro long da ROM, checksum do cabecalho e chip
+CODEMASTERS_SEM_CODIGO = [
+    (0x444e4c44, 0x168B, '24C08'),      # Micro Machines Military
+    (0x444e4c44, 0x165E, '24C16'),      # Micro Machines 96
+]
 
 
 class Eeprom:
@@ -105,6 +110,11 @@ def detectar(cab):
             if codigo[0] == ' ' and (s is None or s[1] - s[0] > 2):
                 return None                  # versao modificada para SRAM
             return Eeprom(placa, chip)
+    if '00000000' in produto:
+        marca = (int.from_bytes(cab[:4], 'big'), int.from_bytes(cab[0x18E:0x190], 'big'))
+        for primeiro, soma, chip in CODEMASTERS_SEM_CODIGO:
+            if marca == (primeiro, soma):
+                return Eeprom('codemasters', chip)
     # fora da lista: o cabecalho diz EEPROM ($E8 em $1B2, ou faixa minuscula)
     if s and (cab[0x1B2] == 0xE8 or s[1] - s[0] < 2):
         return Eeprom('sega', 'X24C01')

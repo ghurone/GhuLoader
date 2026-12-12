@@ -38,7 +38,10 @@ PRETO = '#000000'
 CINZA = '#494949'
 VERMELHO = '#DB2400'
 FONTE = FONTE_PEQUENA = FONTE_TITULO = FONTE_JOGO = None     # definidas em fontes()
-LENDO = ('…', '', '', '')       # resumo de um jogo que ainda esta sendo lido
+LARANJA = '#A04E00'
+LENDO = ('…', '', '', '', None)     # resumo de um jogo que ainda esta sendo lido
+# o que se sabe do jogo neste console (compatibilidade.py): cor na lista e no painel
+COR_COMPAT = {ct.compat.NAO_RODA: VERMELHO, ct.compat.TALVEZ: LARANJA, ct.compat.LIMITE: CINZA}
 
 
 def fontes(raiz):
@@ -301,6 +304,8 @@ class Janela:
                                 ('cheats', 'Cheats', 64), ('save', 'Save', 62), ('patch', 'Patch', 50)):
             self.arvore.heading(col, text=nome, anchor='w')
             self.arvore.column(col, width=larg, minwidth=40, anchor='w', stretch=col == 'nome')
+        for nivel in (ct.compat.NAO_RODA, ct.compat.TALVEZ):
+            self.arvore.tag_configure(nivel, foreground=COR_COMPAT[nivel])
         com_rolagem(quadro, self.arvore)
         self.arvore.bind('<<TreeviewSelect>>', self.mudou_jogo)
         self.var_busca.trace_add('write', lambda *_: self.encher_jogos())
@@ -364,6 +369,8 @@ class Janela:
         self.lbl_titulo.pack(anchor='w')
         self.linha_info = ttk.Frame(cab)
         self.linha_info.pack(anchor='w', pady=(2, 0))
+        # o que se sabe do jogo neste console: so aparece quando ha algo a dizer
+        self.lbl_compat = ttk.Label(cab, wraplength=520, justify='left')
         self.abas = ttk.Notebook(self.painel)
         self.abas.pack(fill='both', expand=True, pady=(4, 0))
         self.aba_imagem = ttk.Frame(self.abas, style='Superficie.TFrame', padding=14)
@@ -387,6 +394,7 @@ class Janela:
         self.lbl_titulo.configure(font=FONTE, foreground=CINZA)
         for w in self.linha_info.winfo_children():
             w.destroy()
+        self.lbl_compat.pack_forget()
         self.abas.pack_forget()
 
     def mostrar_painel(self):
@@ -753,6 +761,8 @@ class Janela:
         self.vazio('Escolha um jogo da lista.' if self.arvore.get_children() else
                    'Pasta vazia. Use Adicionar jogos para copiar ROMs do PC para ela, ou copie as ROMs '
                    'direto para a pasta do cartão e use Preparar a pasta.')
+        if not any(p == self.pasta for p, _ in self.lendo):
+            self.avisar_compatibilidade(self.pasta)
 
     def encher_jogos(self):
         self.arvore.delete(*self.arvore.get_children())
@@ -766,12 +776,32 @@ class Janela:
             r = self.resumos.get((pasta, arq))
             if r is None:
                 faltam.append(arq)
-            self.arvore.insert('', 'end', iid=arq, values=self.linha_jogo(arq, r or LENDO))
+            r = r or LENDO
+            self.arvore.insert('', 'end', iid=arq, values=self.linha_jogo(arq, r), tags=self.marca_jogo(r))
         self.ler_resumos(pasta, faltam)
 
     @staticmethod
     def linha_jogo(arq, resumo):
-        return (ct.nome_no_menu(arq),) + tuple(resumo)
+        return (ct.nome_no_menu(arq),) + tuple(resumo[:4])
+
+    @staticmethod
+    def marca_jogo(resumo):
+        """jogo que nao roda fica vermelho na lista; que pode nao rodar, laranja"""
+        compat = resumo[4]
+        return (compat[0],) if compat and compat[0] != ct.compat.LIMITE else ()
+
+    def avisar_compatibilidade(self, pasta):
+        """quantos jogos da pasta nao rodam ou podem nao rodar, se algum"""
+        niveis = [r[4][0] for (p, _), r in self.resumos.items() if p == pasta and r[4]]
+        nao, talvez = niveis.count(ct.compat.NAO_RODA), niveis.count(ct.compat.TALVEZ)
+        partes = []
+        if nao:
+            partes.append('%d %s neste console (em vermelho)' % (nao, 'jogo não roda' if nao == 1 else 'jogos não rodam'))
+        if talvez:
+            jogos = '' if nao else ' jogo' if talvez == 1 else ' jogos'
+            partes.append('%d%s %s (em laranja)' % (talvez, jogos, 'pode não rodar' if talvez == 1 else 'podem não rodar'))
+        if partes:
+            self.aviso('Nesta pasta, %s. Clique no jogo para ver o motivo.' % ' e '.join(partes))
 
     def ler_resumos(self, pasta, lista):
         """o resumo de cada jogo vem de varios arquivos do cartao: le fora da
@@ -790,20 +820,27 @@ class Janela:
                 except OSError:
                     lote.append((arq, None))
                 if len(lote) == 20 or k == len(lista) - 1:
-                    self.na_janela(lambda feitos=lote: self.resumos_lidos(cartao, pasta, feitos))
+                    self.na_janela(lambda feitos=lote, fim=k == len(lista) - 1:
+                                   self.resumos_lidos(cartao, pasta, feitos, fim))
                     lote = []
         self.tarefa(trabalho, ())
 
-    def resumos_lidos(self, cartao, pasta, lote):
+    def resumos_lidos(self, cartao, pasta, lote, fim):
+        if cartao is not self.cartao:
+            return
         for arq, r in lote:
             self.lendo.discard((pasta, arq))
-            if r is not None and cartao is self.cartao:
+            if r is not None:
                 self.mostrar_resumo(pasta, arq, r)
+        if fim and pasta == self.pasta:
+            self.avisar_compatibilidade(pasta)
 
     def mostrar_resumo(self, pasta, arq, r):
         self.resumos[(pasta, arq)] = r
         if pasta == self.pasta and self.arvore.exists(arq):
-            self.arvore.item(arq, values=self.linha_jogo(arq, r))
+            self.arvore.item(arq, values=self.linha_jogo(arq, r), tags=self.marca_jogo(r))
+            if arq == self.jogo:
+                self.mostrar_compatibilidade(r[4])
 
     def atualizar_linha(self, arq, pasta=None):
         pasta = pasta or self.pasta
@@ -840,6 +877,7 @@ class Janela:
         self.jogo = sel[0]
         self.mostrar_painel()
         self.redesenhar_cabecalho()
+        self.procurar_compatibilidade()
         self.var_tipo.set(self.cartao.imagem(self.pasta, self.jogo)['tipo'])
         self.previa()
         self.carregar_cheats()
@@ -865,6 +903,30 @@ class Janela:
             foto = ImageTk.PhotoImage(imagem_disquete())
             self.fotos['disquete'] = foto
             ttk.Label(self.linha_info, image=foto).pack(side='left')
+
+    def procurar_compatibilidade(self):
+        """do resumo da lista; se ele ainda nao chegou, le fora da janela"""
+        r = self.resumos.get((self.pasta, self.jogo))
+        if r:
+            self.mostrar_compatibilidade(r[4])
+            return
+        self.mostrar_compatibilidade(None)
+        pasta, jogo = self.pasta, self.jogo
+
+        def pronto(compat):
+            if (pasta, jogo) == (self.pasta, self.jogo):
+                self.mostrar_compatibilidade(compat)
+        self.tarefa(self.cartao.compatibilidade, (pasta, jogo), pronto)
+
+    def mostrar_compatibilidade(self, compat):
+        if not compat:
+            self.lbl_compat.pack_forget()
+            return
+        nivel, texto = compat
+        self.lbl_compat.configure(text='%s. %s' % (ct.compat.TITULOS[nivel], texto), foreground=COR_COMPAT[nivel],
+                                  font=FONTE_TITULO if nivel != ct.compat.LIMITE else FONTE,
+                                  wraplength=max(self.painel.winfo_width() - 24, 360))
+        self.lbl_compat.pack(anchor='w', pady=(4, 0))
 
     # imagem
     def previa(self):
@@ -1369,7 +1431,8 @@ class Preparo:
             self.app.aviso(('A pasta %s já está na fila.' if itens else 'A pasta %s não tem jogos.') % pasta)
             return
         itens = novos
-        p = {'pasta': pasta, 'itens': itens, 'copiar': copiar, 'feitos': [], 'erros': [], 'enviado': False}
+        p = {'pasta': pasta, 'itens': itens, 'copiar': copiar, 'feitos': [], 'erros': [], 'nao_rodam': [],
+             'enviado': False}
         self.pedidos.append(p)
         for i in itens:
             self.futuros[(pasta, i)] = None
@@ -1437,6 +1500,8 @@ class Preparo:
             self.app.jogo_preparado(p['pasta'], arq, resumo, p['copiar'])
         if p not in self.pedidos:       # parado no meio
             return
+        if resumo and resumo[4] and resumo[4][0] == ct.compat.NAO_RODA:
+            p['nao_rodam'].append(ct.nome_no_menu(arq))
         nome = ct.nome_no_menu(arq or os.path.basename(item))
         if erros:
             p['erros'].append((nome, erros[0]))
@@ -1461,6 +1526,10 @@ class Preparo:
             nomes = ', '.join(nome for nome, _ in p['erros'][:3])
             mais = ' e mais %d' % (len(p['erros']) - 3) if len(p['erros']) > 3 else ''
             texto += ' Não deu certo em %s%s (%s).' % (nomes, mais, p['erros'][0][1])
+        if p['nao_rodam']:
+            n = len(p['nao_rodam'])
+            texto += ' %s neste console: %s.' % ('Não roda' if n == 1 else 'Não rodam',
+                                                 ', '.join(p['nao_rodam'][:3]) + (' e mais %d' % (n - 3) if n > 3 else ''))
         return texto
 
     def mostrar(self):

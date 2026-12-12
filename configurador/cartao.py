@@ -21,6 +21,7 @@ sys.path.insert(0, AQUI)
 import cap  # noqa: E402
 import capas_cartao as capas  # noqa: E402
 import cheats_cartao as cheats  # noqa: E402
+import compatibilidade as compat  # noqa: E402
 import patches_cartao as saves  # noqa: E402
 import rksaves  # noqa: E402
 import eeprom  # noqa: E402
@@ -499,7 +500,15 @@ class Cartao:
         on = sum(c['ligado'] for c in lista)
         ch = ('%d de %d' % (on, len(lista)) if on else str(len(lista))) if lista else ''
         patch = 'Sim' if os.path.exists(self.pat(pasta, arq)) else ''
-        return img, ch, self.situacao_save(pasta, arq)[0], patch
+        return img, ch, self.situacao_save(pasta, arq)[0], patch, self.compatibilidade(pasta, arq)
+
+    def compatibilidade(self, pasta, arq):
+        """(nivel, texto) do compatibilidade.py, ou None se nao ha nada a dizer"""
+        rom = self.rom(pasta, arq)
+        tam = os.path.getsize(rom)
+        if tam % 0x4000 == 0x200:           # .smd: o cabecalho de 512 bytes nao e do jogo
+            tam -= 0x200
+        return compat.avaliar(rom, cabecalho(rom), tam, lambda: saves.analise.carregar(rom))
 
     def situacao_save(self, pasta, arq):
         """('Sim', 'EEPROM' ou '' se nao salva, explicacao) sem analisar a ROM
