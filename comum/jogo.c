@@ -105,7 +105,7 @@ void jogo_preparar(void)
 #define SMD_CAB    512UL
 #define SMD_BLOCO  16384UL
 
-static u8 eh_smd(const char *caminho, u32 tam)
+u8 jogo_eh_smd(const char *caminho, u32 tam)
 {
     return str_termina_com(caminho, ".SMD") && (tam & (SMD_BLOCO - 1)) == SMD_CAB;
 }
@@ -141,16 +141,14 @@ static u8 carregar_smd(FatArq *a, void (*progresso)(u32, u32))
     return JOGO_OK;
 }
 
-u8 jogo_ler_cabecalho(const char *caminho, u8 *c)
+u8 jogo_ler_cabecalho_de(FatArq *a, u8 smd, u8 *c)
 {
     static u16 pares[256], impares[256];
-    FatArq a;
     u32 lba_impar, lba_par;
-    if (fat_arq_abrir(&a, caminho)) return 1;
-    if (!eh_smd(caminho, a.tam)) return fat_arq_ler(&a, c, 512) != 512;
+    if (!smd) return fat_arq_ler(a, c, 512) != 512;
     /* os 512 primeiros bytes da ROM: 256 impares no setor 1, 256 pares no 17 */
-    lba_impar = fat_arq_lba(&a, 1);
-    lba_par = fat_arq_lba(&a, 1 + SMD_BLOCO / 2 / 512);
+    lba_impar = fat_arq_lba(a, 1);
+    lba_par = fat_arq_lba(a, 1 + SMD_BLOCO / 2 / 512);
     if (!lba_impar || !lba_par || sd_ler(lba_impar, 1, impares) || sd_ler(lba_par, 1, pares)) return 1;
     intercalar(c, (const u8 *)pares, (const u8 *)impares, 256);
     return 0;
@@ -179,7 +177,7 @@ u8 jogo_carregar(const char *caminho, void (*progresso)(u32, u32))
     u8 r, smd;
     if (fat_arq_abrir(&a, caminho)) return JOGO_ERRO_ABRIR;
     if (jogo.end_jogo + a.tam > SDRAM_TAM) return JOGO_ERRO_GRANDE;
-    smd = eh_smd(caminho, a.tam);
+    smd = jogo_eh_smd(caminho, a.tam);
     jogo.tam_jogo = smd ? a.tam - SMD_CAB : a.tam;
     jogo.soma = 0;
     r = smd ? carregar_smd(&a, progresso) : carregar_bin(&a, progresso);

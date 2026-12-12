@@ -16,9 +16,17 @@ void *memcpy(void *d, const void *s, unsigned long n)
     return d;
 }
 
+/* de long em long quando o destino e par, como o memcpy */
 void *memset(void *d, int c, unsigned long n)
 {
     u8 *dd = (u8 *)d;
+    if (!((u32)dd & 1)) {
+        u32 v = (u8)c, *d4 = (u32 *)dd;
+        v |= v << 8;
+        v |= v << 16;
+        while (n >= 4) { *d4++ = v; n -= 4; }
+        dd = (u8 *)d4;
+    }
     while (n--) *dd++ = (u8)c;
     return d;
 }

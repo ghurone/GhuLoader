@@ -34,13 +34,17 @@ void capa_mostrar(const u8 *d)
     u16 n = (u16)bx * by, k;
     const u16 *pal = (const u16 *)(d + (v2 ? 10 : 8));
     const u8 *mapa_blocos = (const u8 *)(pal + 16 * n_pal);
-    const u16 *blocos = (const u16 *)(mapa_blocos + ((n + 1) & ~1));
+    /* o 68000 le long em endereco par: os blocos nao precisam de alinhamento 4 */
+    const u32 *blocos = (const u32 *)(mapa_blocos + ((n + 1) & ~1));
     if (memcmp(d, "FITA", 4) || bx > LARG || by > ALT || n_pal > 3) return;
     for (p = 0; p < n_pal; p++)                        /* paletas 1-3; a 0 e do menu */
         for (i = 1; i < 16; i++)
             vdp_cor((u8)(16 * (p + 1) + i), pal[16 * p + i]);
     vdp_vram_endereco(V_CAPA * 32);
-    for (k = 0; k < n * 16; k++) VDP_DATA16 = blocos[k];
+    for (k = 0; k < n; k++, blocos += 8) {
+        VDP_DATA32 = blocos[0]; VDP_DATA32 = blocos[1]; VDP_DATA32 = blocos[2]; VDP_DATA32 = blocos[3];
+        VDP_DATA32 = blocos[4]; VDP_DATA32 = blocos[5]; VDP_DATA32 = blocos[6]; VDP_DATA32 = blocos[7];
+    }
     mapa(mapa_blocos, bx, by);
     tela_moldura(by);
 }
@@ -103,23 +107,21 @@ void caminho_do_jogo(char *dst, u16 max, const char *rom, const char *pasta, con
     str_juntar(dst, ext, max);
 }
 
-void capa_caminho(char *dst, u16 max, const char *rom)
+/* setores inteiros direto no bloco, sem passar pelo cache do FAT */
+u8 capa_carregar_de(FatArq *a)
 {
-    caminho_do_jogo(dst, max, rom, "/TECTOY/CAPAS/", ".CAP");
-}
-
-void capa_do_jogo(const char *rom, const char *nome)
-{
-    char cap[200];
-    capa_caminho(cap, sizeof(cap), rom);
-    if (capa_carregar(cap)) capa_vazia(nome);
-}
-
-u8 capa_carregar(const char *caminho)
-{
-    FatArq a;
-    if (fat_arq_abrir(&a, caminho) || a.tam > JOGO_BLOCO_BYTES) return 1;
-    if (fat_arq_ler(&a, jogo_bloco, a.tam) != a.tam) return 1;
+    u16 setores = (u16)((a->tam + 511) >> 9);
+    if (a->tam > JOGO_BLOCO_BYTES || fat_arq_ler_setores(a, jogo_bloco, setores) != setores) return 1;
     capa_mostrar((const u8 *)jogo_bloco);
     return 0;
+}
+
+/* a pasta das capas de uma pasta de ROMs (a mesma conta de caminho_do_jogo) */
+void capa_pasta(char *dst, u16 max, const char *pasta_rom)
+{
+    const char *resto = pasta_rom;
+    if (str_comeca_com(pasta_rom, "/TECTOY/ROM/")) resto = pasta_rom + 12;
+    else if (*resto == '/') resto++;
+    str_copiar(dst, "/TECTOY/CAPAS/", max);
+    str_juntar(dst, resto, max);
 }

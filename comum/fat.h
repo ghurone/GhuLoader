@@ -4,7 +4,8 @@
 
 #include "tipos.h"
 
-#define FAT_NOME_MAX  64
+/* nome longo em UTF-8 com o 0 do fim; os nomes do No-Intro chegam a 92 bytes */
+#define FAT_NOME_MAX  128
 #define FAT_ATR_PASTA 0x10
 
 #define FAT_OK           0
@@ -53,6 +54,7 @@ u8  fat_dir_abrir(FatDir *d, const char *caminho);
 u8  fat_dir_ler(FatDir *d, FatEntrada *e);            /* 1 = leu, 0 = fim */
 u8  fat_achar(const char *caminho, FatEntrada *e);
 u8  fat_arq_abrir(FatArq *a, const char *caminho);
+void fat_arq_de(FatArq *a, u32 cluster, u32 tam);     /* arquivo ja achado numa pasta */
 u32 fat_arq_ler(FatArq *a, void *buf, u32 n);         /* bytes lidos */
 /* setores inteiros direto para buf, juntando clusters vizinhos numa leitura
  * so. pos tem que ser multiplo de 512. Devolve setores lidos. */

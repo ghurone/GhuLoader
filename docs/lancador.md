@@ -15,7 +15,16 @@ O lançador é o `MDI.BIN` que o firmware carrega de `TECTOY/SYS`. Ele mostra os
 | `TECTOY/PATCH/<pasta>/<jogo>.PAT` | patches de save e de DMA | configurador |
 | `TECTOY/SAVE/RKSAVES.BIN` | saves e opções de todos os jogos | configurador |
 
-`<pasta>` é o caminho dentro de `TECTOY/ROM`, e `<jogo>` é o nome da ROM sem a extensão. O lançador não cria arquivos, só reescreve setores de arquivos que já existem; por isso o `RKSAVES.BIN` nasce no PC.
+`<pasta>` é o caminho dentro de `TECTOY/ROM`, e `<jogo>` é o nome da ROM sem a extensão. O nome do arquivo pode ter até 127 bytes em UTF-8; o maior do No-Intro de Mega Drive tem uns 90. Cada pasta mostra até 250 itens. O lançador não cria arquivos, só reescreve setores de arquivos que já existem; por isso o `RKSAVES.BIN` nasce no PC.
+
+## Navegar na lista
+
+O menu roda a cerca de 9 MHz e desenha o texto pixel a pixel, e cada setor do cartão custa perto de 1,3 ms. Para a lista andar sem travar:
+
+- Ao abrir uma pasta, o lançador lê a pasta de ROMs e a pasta de capas correspondente uma vez e guarda onde cada ROM e cada `.CAP` começam no cartão. A capa é ligada à ROM por uma conta de 32 bits sobre o nome sem a extensão.
+- Quando o cursor para por 8 quadros, o lançador lê o cabeçalho da ROM (1 setor) e a capa (16 setores) direto desses lugares, sem procurar nas pastas, e desenha o título grande junto com a capa. Antes disso, um jogo no fim de uma pasta grande custava cerca de 90 setores e um segundo de processador para achar os dois arquivos.
+- Cada linha da lista leva perto de um quadro. A linha do cursor sai primeiro, e as outras esperam se o controle já pediu outro movimento: dá para folhear várias páginas sem esperar cada uma.
+- Os apertos que chegam enquanto o menu desenha ou lê o cartão ficam guardados e são atendidos na volta seguinte do laço.
 
 ## Do menu ao jogo
 

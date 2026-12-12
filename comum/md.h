@@ -6,6 +6,7 @@
 
 /* -- VDP */
 #define VDP_DATA16  REG16(0xC00000)
+#define VDP_DATA32  REG32(0xC00000)
 #define VDP_CTRL16  REG16(0xC00004)
 #define VDP_CTRL32  REG32(0xC00004)
 

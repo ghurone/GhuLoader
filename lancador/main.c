@@ -18,15 +18,24 @@
 #include "cheats.h"
 #include "bandeiras.h"
 
-#define MAX_ITENS 250           /* cabe em ram_alta; ordenar() usa indice de 8 bits */
-#define ESPERA_CAPA 10          /* quadros parado antes de ler capa e cabecalho */
+#define MAX_ITENS 250           /* ordenar() usa indice de 8 bits */
+#define ESPERA_CAPA 8           /* quadros parado antes de ler capa e cabecalho */
 
-typedef struct {
-    char nome[FAT_NOME_MAX];    /* nome do arquivo */
-    u8   pasta;
-} Item;
-
-static Item itens[MAX_ITENS] RAM_ALTA;
+/* Os nomes ficam um atras do outro (a media e 35 bytes): o espaco de 250
+ * nomes de 64 bytes guarda nomes de ate FAT_NOME_MAX. nome_de diz onde cada
+ * um comeca. */
+#define NOMES_BYTES (16250 - 2 * MAX_ITENS)
+static char nomes[NOMES_BYTES] RAM_ALTA;
+static u16 nome_de[MAX_ITENS] RAM_ALTA;
+static u16 nomes_usados;
+/* onde a ROM e a capa de cada item comecam no cartao, achado ao abrir a
+ * pasta: parar num jogo le cabecalho e capa sem procurar nas pastas. Os
+ * bits altos de cluster_item (o FAT32 usa 28) dizem pasta e .SMD. */
+#define ITEM_SMD     0x80000000UL
+#define ITEM_PASTA   0x40000000UL
+#define ITEM_CLUSTER 0x0FFFFFFFUL
+static u32 cluster_item[MAX_ITENS], cluster_capa[MAX_ITENS];
+static u16 tam_capa[MAX_ITENS];
 static u16  n_itens, cursor, topo;
 static char caminho[160] = "/TECTOY/ROM";
 static char raiz[160] = "/TECTOY/ROM";       /* B nao sobe alem daqui */
@@ -34,6 +43,16 @@ static Rolagem rolagem;
 static char nome_tela[FAT_NOME_MAX];
 
 /* -- nomes */
+static const char *nome_item(u16 k)
+{
+    return nomes + nome_de[k];
+}
+
+static u8 eh_pasta(u16 k)
+{
+    return (cluster_item[k] & ITEM_PASTA) != 0;
+}
+
 static u8 eh_romano(const char *p, u8 n)
 {
     u8 i;
@@ -86,10 +105,10 @@ static void nome_bonito(char *d, const char *s, u16 max)
     if (!j) str_copiar(d, s, max);        /* o nome era so marcas */
 }
 
-static void caminho_do_item(char *d, u16 max, const Item *it)
+static void caminho_do_item(char *d, u16 max, u16 k)
 {
     str_copiar(d, caminho, max);
-    caminho_juntar(d, it->nome, max);
+    caminho_juntar(d, nome_item(k), max);
 }
 
 static u8 na_raiz(void)
@@ -122,23 +141,33 @@ static void info_ler(const u8 *c, const char *arquivo)
     info_save = save_info(c, &ini, &tam);
 }
 
+/* -- controle: apertos que chegam enquanto o menu desenha ou le o cartao */
+#define DIRECOES (BTN_CIMA | BTN_BAIXO | BTN_ESQ | BTN_DIR)
+static u8 ant = 0xFF, pendentes;
+
+static void espiar(void)
+{
+    u8 p = pad_ler();
+    pendentes |= p & ~ant;
+    ant = p;
+}
+
 /* -- desenho */
 static void desenhar_cabecalho(u8 com_info)
 {
     const char *partes[3];
     u8 n = 0;
-    const Item *it = &itens[cursor];
     if (!n_itens) {
         tela_cabecalho(na_raiz() ? "Jogos" : nome_pasta(), NULL, 0, 0xFF);
         return;
     }
-    nome_bonito(nome_tela, it->nome, sizeof(nome_tela));
-    if (it->pasta && na_raiz()) {
+    nome_bonito(nome_tela, nome_item(cursor), sizeof(nome_tela));
+    if (eh_pasta(cursor) && na_raiz()) {
         /* comeco: o titulo e a biblioteca, nao a pasta escolhida */
         static char pastas[16], jogos[16];
         u16 k, n_pastas = 0;
-        str_copiar(nome_tela, it->nome, sizeof(nome_tela));
-        for (k = 0; k < n_itens; k++) n_pastas += itens[k].pasta;
+        str_copiar(nome_tela, nome_item(cursor), sizeof(nome_tela));
+        for (k = 0; k < n_itens; k++) n_pastas += eh_pasta(k);
         pastas[0] = jogos[0] = 0;
         str_juntar_num(pastas, n_pastas, sizeof(pastas));
         str_juntar(pastas, n_pastas == 1 ? " pasta" : " pastas", sizeof(pastas));
@@ -151,8 +180,8 @@ static void desenhar_cabecalho(u8 com_info)
         tela_cabecalho("Jogos", partes, n, 0xFF);
         return;
     }
-    if (it->pasta) {
-        str_copiar(nome_tela, it->nome, sizeof(nome_tela));
+    if (eh_pasta(cursor)) {
+        str_copiar(nome_tela, nome_item(cursor), sizeof(nome_tela));
         partes[n++] = "Pasta";
     } else if (com_info) {
         tela_cabecalho_jogo(nome_tela, info_bandeiras, info_n_bandeiras, info_ano, info_save);
@@ -171,7 +200,7 @@ static void desenhar_rodape(void)
     static const char *const jogo_raiz[] = {"A", "Jogar", "C", "Opções"};
     static const char *const pasta_raiz[] = {"A", "Abrir"};
     char dir[40];
-    u8 eh_pasta = n_itens && itens[cursor].pasta, tipo = (u8)(eh_pasta | na_raiz() << 1);
+    u8 pasta_aqui = n_itens && eh_pasta(cursor), tipo = (u8)(pasta_aqui | na_raiz() << 1);
     /* "13/15": a pasta fica acima da lista (tela_pasta) */
     dir[0] = 0;
     if (n_itens) {
@@ -180,8 +209,8 @@ static void desenhar_rodape(void)
         str_juntar_num(dir, n_itens, sizeof(dir));
     }
     if (tipo != dicas_de_pasta) {
-        if (na_raiz()) tela_dicas(eh_pasta ? pasta_raiz : jogo_raiz, eh_pasta ? 1 : 2);
-        else tela_dicas(eh_pasta ? pasta : jogo, eh_pasta ? 2 : 3);
+        if (na_raiz()) tela_dicas(pasta_aqui ? pasta_raiz : jogo_raiz, pasta_aqui ? 1 : 2);
+        else tela_dicas(pasta_aqui ? pasta : jogo, pasta_aqui ? 2 : 3);
         dicas_de_pasta = tipo;
     }
     tela_posicao(dir);
@@ -190,32 +219,43 @@ static void desenhar_rodape(void)
 /* nome do item como aparece na lista */
 static void nome_na_lista(char *d, u16 k)
 {
-    if (itens[k].pasta) str_copiar(d, itens[k].nome, FAT_NOME_MAX);
-    else nome_bonito(d, itens[k].nome, FAT_NOME_MAX);
+    if (eh_pasta(k)) str_copiar(d, nome_item(k), FAT_NOME_MAX);
+    else nome_bonito(d, nome_item(k), FAT_NOME_MAX);
+}
+
+/* Linhas da lista por desenhar (bit i = linha i). Cada linha leva perto de
+ * um quadro: a do cursor vai primeiro, e as outras esperam se o controle ja
+ * pediu outro movimento. */
+static u16 sujas;
+
+static void desenhar_uma(u8 i)
+{
+    u16 k = topo + i;
+    char nome[FAT_NOME_MAX];
+    if (!(sujas & (1u << i))) return;
+    sujas &= (u16)~(1u << i);
+    if (k >= n_itens) {
+        tela_linha(i, i == 0 && !n_itens ? "Nenhum jogo nesta pasta" : NULL, 0, 0);
+        return;
+    }
+    nome_na_lista(nome, k);
+    tela_linha(i, nome, k == cursor, eh_pasta(k));
+    espiar();
+}
+
+static void desenhar_sujas(void)
+{
+    u8 i;
+    desenhar_uma((u8)(cursor - topo));
+    for (i = 0; i < TELA_LINHAS_LISTA && sujas && !(pendentes & DIRECOES); i++)
+        desenhar_uma(i);
 }
 
 static void desenhar_lista(void)
 {
-    u8 i;
-    for (i = 0; i < TELA_LINHAS_LISTA; i++) {
-        u16 k = topo + i;
-        char nome[FAT_NOME_MAX];
-        if (k >= n_itens) {
-            tela_linha(i, i == 0 && !n_itens ? "Nenhum jogo nesta pasta" : NULL, 0, 0);
-            continue;
-        }
-        nome_na_lista(nome, k);
-        tela_linha(i, nome, k == cursor, itens[k].pasta);
-    }
+    sujas = (1u << TELA_LINHAS_LISTA) - 1;
     tela_trilho(topo, n_itens);
-}
-
-static void desenhar_linha(u16 k)
-{
-    char nome[FAT_NOME_MAX];
-    if (k < topo || k >= topo + TELA_LINHAS_LISTA || k >= n_itens) return;
-    nome_na_lista(nome, k);
-    tela_linha((u8)(k - topo), nome, k == cursor, itens[k].pasta);
+    desenhar_sujas();
 }
 
 /* nome comprido do item escolhido rola ate o fim */
@@ -227,7 +267,7 @@ static void rolagem_do_cursor(void)
         return;
     }
     nome_na_lista(nome, cursor);
-    rolagem_zerar(&rolagem, tela_sobra(nome, NULL, itens[cursor].pasta));
+    rolagem_zerar(&rolagem, tela_sobra(nome, NULL, eh_pasta(cursor)));
 }
 
 static void rolar(void)
@@ -236,96 +276,174 @@ static void rolar(void)
     s16 r = rolagem_quadro(&rolagem);
     if (r < 0) return;
     nome_na_lista(nome, cursor);
-    tela_linha_rolada((u8)(cursor - topo), nome, NULL, itens[cursor].pasta, 0, r);
+    tela_linha_rolada((u8)(cursor - topo), nome, NULL, eh_pasta(cursor), 0, r);
+}
+
+static void ler_cabecalho(void)
+{
+    FatArq a;
+    u8 smd = (cluster_item[cursor] & ITEM_SMD) != 0;
+    fat_arq_de(&a, cluster_item[cursor] & ITEM_CLUSTER, JOGO_CAB_BYTES(smd));
+    memset(cab_atual, 0, sizeof(cab_atual));
+    if (!jogo_ler_cabecalho_de(&a, smd, (u8 *)jogo_bloco) &&
+        !memcmp((const u8 *)jogo_bloco + 0x100, "SEGA", 4))
+        memcpy(cab_atual, jogo_bloco, sizeof(cab_atual));
+    info_ler(cab_atual, nome_item(cursor));
+    cab_de = cursor;
+}
+
+static void mostrar_capa(void)
+{
+    FatArq a;
+    if (!cluster_capa[cursor]) {
+        capa_vazia(nome_tela);
+        return;
+    }
+    fat_arq_de(&a, cluster_capa[cursor], tam_capa[cursor]);
+    if (capa_carregar_de(&a)) capa_vazia(nome_tela);
 }
 
 /* capa e cabecalho do item atual: le do cartao depois de parar no item */
 static void detalhes(void)
 {
-    char cam[200];
-    const Item *it = &itens[cursor];
     if (!n_itens) {
+        desenhar_cabecalho(0);
         capa_vazia(nome_pasta());
         return;
     }
-    caminho_do_item(cam, sizeof(cam), it);
-    if (!it->pasta) {
-        memset(cab_atual, 0, sizeof(cab_atual));
-        if (!jogo_ler_cabecalho(cam, (u8 *)jogo_bloco) &&
-            !memcmp((const u8 *)jogo_bloco + 0x100, "SEGA", 4))
-            memcpy(cab_atual, jogo_bloco, sizeof(cab_atual));
-        info_ler(cab_atual, it->nome);
-        cab_de = cursor;
-    }
+    if (!eh_pasta(cursor)) ler_cabecalho();
     desenhar_cabecalho(1);
-    if (it->pasta) capa_vazia(nome_tela);
-    else capa_do_jogo(cam, nome_tela);
+    espiar();
+    if (eh_pasta(cursor)) capa_vazia(nome_tela);
+    else mostrar_capa();
+    espiar();
 }
 
 /* -- pastas */
-static u8 vem_antes(const Item *a, const Item *b)
+static u8 vem_antes(u8 a, u8 b)
 {
-    if (a->pasta != b->pasta) return a->pasta > b->pasta;
-    return str_comparar_sem_caixa(a->nome, b->nome) < 0;
+    if (eh_pasta(a) != eh_pasta(b)) return eh_pasta(a);
+    return str_comparar_sem_caixa(nome_item(a), nome_item(b)) < 0;
 }
 
-/* ordena indices e depois poe cada item no lugar uma vez: trocar os itens
- * inteiros (65 bytes) a cada comparacao levava quase um segundo numa pasta
- * grande fora de ordem */
+/* ordena indices e depois poe cada item no lugar uma vez; os nomes nao
+ * saem do lugar, so nome_de e cluster_item */
 static void ordenar(void)
 {
     static const u8 passos[] = {132, 57, 23, 10, 4, 1};
     static u8 ordem[MAX_ITENS], feito[MAX_ITENS];
     u16 i, j, p;
-    Item t;
     for (i = 0; i < n_itens; i++) ordem[i] = (u8)i;
     for (p = 0; p < sizeof(passos); p++) {
         u16 h = passos[p];
         for (i = h; i < n_itens; i++) {
             u8 v = ordem[i];
-            for (j = i; j >= h && vem_antes(&itens[v], &itens[ordem[j - h]]); j -= h)
+            for (j = i; j >= h && vem_antes(v, ordem[j - h]); j -= h)
                 ordem[j] = ordem[j - h];
             ordem[j] = v;
         }
     }
     memset(feito, 0, n_itens);
     for (i = 0; i < n_itens; i++) {
+        u16 tn;
+        u32 tc;
         if (feito[i] || ordem[i] == i) continue;
-        t = itens[i];
+        tn = nome_de[i];
+        tc = cluster_item[i];
         for (j = i;;) {
             u16 k = ordem[j];
             feito[j] = 1;
             if (k == i) {
-                itens[j] = t;
+                nome_de[j] = tn;
+                cluster_item[j] = tc;
                 break;
             }
-            itens[j] = itens[k];
+            nome_de[j] = nome_de[k];
+            cluster_item[j] = cluster_item[k];
             j = k;
         }
     }
 }
 
+/* nome sem a extensao e sem caixa, numa conta de 32 bits: liga a ROM a capa.
+ * Uma passada so: guarda a conta de antes de cada ponto. */
+static u32 marca_do_nome(const char *s)
+{
+    u32 h = 5381, ate_ponto = 0;
+    u8 c, ponto = 0;
+    while ((c = (u8)*s++) != 0) {
+        if (c == '.') {
+            ate_ponto = h;
+            ponto = 1;
+        }
+        if (c >= 'a' && c <= 'z') c = (u8)(c - 32);
+        h = (h << 5) + h + c;
+    }
+    return ponto ? ate_ponto : h;
+}
+
+/* Uma passada na pasta das capas guarda onde cada uma comeca. As marcas
+ * ficam no bloco de 8 KB, livre aqui, com uma lista por byte baixo. */
+static void achar_capas(void)
+{
+    u32 *marca = (u32 *)jogo_bloco;
+    u8 *primeiro = (u8 *)(marca + MAX_ITENS), *seguinte = primeiro + 256;
+    char pasta[160];
+    FatDir d;
+    FatEntrada e;
+    u16 k;
+    memset(cluster_capa, 0, sizeof(cluster_capa));
+    memset(primeiro, 0xFF, 256);
+    for (k = 0; k < n_itens; k++) {
+        if (eh_pasta(k)) continue;
+        marca[k] = marca_do_nome(nome_item(k));
+        seguinte[k] = primeiro[(u8)marca[k]];
+        primeiro[(u8)marca[k]] = (u8)k;
+    }
+    capa_pasta(pasta, sizeof(pasta), caminho);
+    if (fat_dir_abrir(&d, pasta)) return;
+    while (fat_dir_ler(&d, &e)) {
+        u32 h;
+        if ((e.atr & FAT_ATR_PASTA) || !str_termina_com(e.nome, ".CAP")) continue;
+        h = marca_do_nome(e.nome);
+        for (k = primeiro[(u8)h]; k != 0xFF; k = seguinte[k])
+            if (marca[k] == h) {
+                cluster_capa[k] = e.cluster;
+                tam_capa[k] = (u16)min_u32(e.tam, 0xFFFF);
+                break;
+            }
+    }
+}
+
 static u8 eh_rom(const char *nome)
 {
-    return str_termina_com(nome, ".BIN") || str_termina_com(nome, ".MD") ||
-           str_termina_com(nome, ".GEN") || str_termina_com(nome, ".SMD");
+    const char *ext = nome + str_tam(nome);
+    while (ext > nome && *ext != '.') ext--;
+    return str_igual_sem_caixa(ext, ".BIN") || str_igual_sem_caixa(ext, ".MD") ||
+           str_igual_sem_caixa(ext, ".GEN") || str_igual_sem_caixa(ext, ".SMD");
 }
 
 static void carregar_pasta(void)
 {
     FatDir d;
     FatEntrada e;
-    n_itens = cursor = topo = 0;
+    n_itens = cursor = topo = nomes_usados = 0;
     if (!fat_dir_abrir(&d, caminho))
         while (n_itens < MAX_ITENS && fat_dir_ler(&d, &e)) {
-            Item *it = &itens[n_itens];
+            u8 pasta = (e.atr & FAT_ATR_PASTA) ? 1 : 0;
+            u16 tam = str_tam(e.nome) + 1;
             if (e.atr & 0x06) continue;                 /* oculto ou sistema */
-            it->pasta = (e.atr & FAT_ATR_PASTA) ? 1 : 0;
-            if (!it->pasta && !eh_rom(e.nome)) continue;
-            str_copiar(it->nome, e.nome, FAT_NOME_MAX);
+            if (!pasta && !eh_rom(e.nome)) continue;
+            if (nomes_usados + tam > NOMES_BYTES) break;
+            memcpy(nomes + nomes_usados, e.nome, tam);
+            nome_de[n_itens] = nomes_usados;
+            nomes_usados += tam;
+            cluster_item[n_itens] = e.cluster | (pasta ? ITEM_PASTA : 0) |
+                                    (!pasta && jogo_eh_smd(e.nome, e.tam) ? ITEM_SMD : 0);
             n_itens++;
         }
     ordenar();
+    achar_capas();
 }
 
 /* caminho a partir da raiz ("ROM1", "HACKS/RPG"); na raiz, nada */
@@ -340,16 +458,15 @@ static void abrir_tela_pasta(void)
 {
     carregar_pasta();
     desenhar_pasta();
-    desenhar_cabecalho(0);
     desenhar_lista();
     desenhar_rodape();
     detalhes();
 }
 
-static void entrar_na_pasta(const Item *it)
+static void entrar_na_pasta(u16 k)
 {
-    if ((u32)str_tam(caminho) + str_tam(it->nome) + 2 >= sizeof(caminho)) return;
-    caminho_juntar(caminho, it->nome, sizeof(caminho));
+    if ((u32)str_tam(caminho) + str_tam(nome_item(k)) + 2 >= sizeof(caminho)) return;
+    caminho_juntar(caminho, nome_item(k), sizeof(caminho));
     abrir_tela_pasta();
 }
 
@@ -415,12 +532,12 @@ static u8 abrir_jogo(const char *cam, u8 com_save)
     return JOGO_OK;
 }
 
-static void jogar(const Item *it)
+static void jogar(u16 k)
 {
     char cam[200];
     u8 r;
     u32 op;
-    caminho_do_item(cam, sizeof(cam), it);
+    caminho_do_item(cam, sizeof(cam), k);
     if (cab_de != cursor) detalhes();
     op = opcoes_do_jogo(cab_atual);
     opcoes_aplicar(op, cab_atual);
@@ -495,24 +612,27 @@ static void voltar_ao_jogo(void)
 }
 
 /* -- menu */
-/* rapido: segurando o direcional, o titulo grande espera a lista parar */
-static void mover(u8 novo, u8 rapido)
+/* o titulo grande e a capa so mudam quando o cursor para (detalhes) */
+static void mover(u8 novo)
 {
-    u16 ant = cursor, topo_ant = topo, ultimo = n_itens ? n_itens - 1 : 0;
+    u16 antes = cursor, topo_ant = topo, ultimo = n_itens ? n_itens - 1 : 0;
     if ((novo & BTN_CIMA) && cursor > 0) cursor--;
     if ((novo & BTN_BAIXO) && cursor < ultimo) cursor++;
     if (novo & BTN_ESQ) cursor = cursor >= TELA_LINHAS_LISTA ? cursor - TELA_LINHAS_LISTA : 0;
     if (novo & BTN_DIR) cursor = cursor + TELA_LINHAS_LISTA < ultimo ? cursor + TELA_LINHAS_LISTA : ultimo;
     /* paginas de 9: a pagina so e redesenhada quando o cursor sai dela */
     topo = (u16)(cursor - cursor % TELA_LINHAS_LISTA);
-    if (cursor == ant) return;
-    if (topo != topo_ant) desenhar_lista();
-    else {
-        desenhar_linha(ant);
-        desenhar_linha(cursor);
+    if (cursor == antes) return;
+    if (topo != topo_ant) {
+        sujas = (1u << TELA_LINHAS_LISTA) - 1;
+        tela_trilho(topo, n_itens);
+    } else {
+        sujas |= (u16)(1u << (antes - topo));
     }
-    if (!rapido) desenhar_cabecalho(0);
+    sujas |= (u16)(1u << (cursor - topo));
+    desenhar_uma((u8)(cursor - topo));
     desenhar_rodape();
+    desenhar_sujas();
 }
 
 static u8 montar_cartao(void)
@@ -525,7 +645,7 @@ static u8 montar_cartao(void)
 
 int main(void)
 {
-    u8 ant = 0xFF, parado = 0, segurando = 0, titulo_pendente = 0, rolagem_pendente = 1;
+    u8 parado = 0, segurando = 0, rolagem_pendente = 1;
 
     depuracao_etapa = "VIDEO";
     rk_sys_mode(0x0017);
@@ -566,27 +686,23 @@ int main(void)
     for (;;) {
         u8 p, novo;
         vdp_esperar_vblank();
-        u8 repetindo = 0;
         p = pad_ler();
-        novo = p & ~ant;
+        novo = (u8)((p & ~ant) | pendentes);
+        pendentes = 0;
         ant = p;
         /* segurando o direcional: repete depois de um tempo */
-        if (p & (BTN_CIMA | BTN_BAIXO | BTN_ESQ | BTN_DIR) && !novo) {
+        if (p & DIRECOES && !novo) {
             if (++segurando >= REPETE_ESPERA) {
                 segurando = REPETE_ESPERA - REPETE_PASSO;
-                novo = p & (BTN_CIMA | BTN_BAIXO | BTN_ESQ | BTN_DIR);
-                repetindo = 1;
+                novo = p & DIRECOES;
             }
-        } else if (!(p & (BTN_CIMA | BTN_BAIXO | BTN_ESQ | BTN_DIR))) {
+        } else if (!(p & DIRECOES)) {
             segurando = 0;
-        }
-        if (!novo && titulo_pendente && !segurando) {
-            desenhar_cabecalho(0);
-            titulo_pendente = 0;
         }
         if (novo) rolagem_pendente = 1;
         if (!novo) {
-            if (parado < ESPERA_CAPA && ++parado == ESPERA_CAPA) detalhes();
+            if (sujas) desenhar_sujas();
+            else if (parado < ESPERA_CAPA && ++parado == ESPERA_CAPA) detalhes();
             else if (rolagem_pendente) {
                 rolagem_do_cursor();
                 rolagem_pendente = 0;
@@ -595,11 +711,10 @@ int main(void)
             }
             continue;
         }
-        if (novo & (BTN_CIMA | BTN_BAIXO | BTN_ESQ | BTN_DIR)) {
+        if (novo & DIRECOES) {
             u16 c = cursor;
-            mover(novo, repetindo);
+            mover(novo);
             if (cursor != c) parado = 0;
-            if (repetindo) titulo_pendente = 1;
             continue;
         }
         if (novo & BTN_B) {
@@ -608,9 +723,9 @@ int main(void)
             continue;
         }
         if (!n_itens) continue;
-        if (itens[cursor].pasta) {
+        if (eh_pasta(cursor)) {
             if (novo & (BTN_A | BTN_START)) {
-                entrar_na_pasta(&itens[cursor]);
+                entrar_na_pasta(cursor);
                 parado = ESPERA_CAPA;
             }
             continue;
@@ -619,10 +734,10 @@ int main(void)
             char cam[200];
             u8 jogar_agora;
             if (cab_de != cursor) detalhes();
-            caminho_do_item(cam, sizeof(cam), &itens[cursor]);
+            caminho_do_item(cam, sizeof(cam), cursor);
             cheats_carregar(cam);
             jogar_agora = opcoes_tela(nome_tela, cab_atual);
-            if (jogar_agora) jogar(&itens[cursor]);
+            if (jogar_agora) jogar(cursor);
             desenhar_cabecalho(1);
             desenhar_lista();
             desenhar_pasta();
@@ -630,6 +745,6 @@ int main(void)
             desenhar_rodape();
             continue;
         }
-        if (novo & (BTN_A | BTN_START)) jogar(&itens[cursor]);
+        if (novo & (BTN_A | BTN_START)) jogar(cursor);
     }
 }

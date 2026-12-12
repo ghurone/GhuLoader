@@ -336,10 +336,15 @@ u8 fat_arq_abrir(FatArq *a, const char *caminho)
 {
     FatEntrada e;
     if (fat_achar(caminho, &e) || (e.atr & FAT_ATR_PASTA)) return FAT_NAO_ACHOU;
-    a->cluster_ini = a->cluster = e.cluster;
-    a->tam = e.tam;
-    a->pos = 0;
+    fat_arq_de(a, e.cluster, e.tam);
     return FAT_OK;
+}
+
+void fat_arq_de(FatArq *a, u32 cluster, u32 tam)
+{
+    a->cluster_ini = a->cluster = cluster;
+    a->tam = tam;
+    a->pos = 0;
 }
 
 u32 fat_arq_ler(FatArq *a, void *buf, u32 n)

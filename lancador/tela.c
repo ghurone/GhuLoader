@@ -71,7 +71,7 @@ static void grade(void)
 void tela_moldura(u8 alt_blocos)
 {
     Faixa f;
-    s16 y, h = (s16)(alt_blocos * 8);
+    s16 h = (s16)(alt_blocos * 8);
     u8 x;
     f = faixa(1, 20, V_MOLDURA, buf_linha);            /* x 8-15, y 40-199 */
     faixa_limpar(&f, C_TRANSP);
@@ -81,7 +81,7 @@ void tela_moldura(u8 alt_blocos)
     f = faixa(1, 20, V_MOLDURA + 20, buf_linha);       /* x 120-127 */
     faixa_limpar(&f, C_TRANSP);
     faixa_ret(&f, 0, 7, 1, (s16)(h + 2), C_PRETO);
-    for (y = 11; y < h + 11; y++) faixa_ret(&f, 1, y, 2, 1, C_SOMBRA);
+    faixa_ret(&f, 1, 11, 2, h, C_SOMBRA);
     faixa_enviar(&f);
     faixa_mapa(&f, PLANO_A, 15, 5, 0);
     f = faixa(13, 1, V_MOLDURA + 40, buf_linha);       /* y 40-47, x 16-119 */

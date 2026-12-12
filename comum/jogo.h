@@ -6,6 +6,7 @@
 #define JOGO_H
 
 #include "tipos.h"
+#include "fat.h"
 
 /* medidos no console (12/2026) */
 #define CLK_M68K_FIEL 0x0503   /* 7,67 MHz, 100% */
@@ -50,8 +51,12 @@ extern u16 jogo_n_extras;
 
 void jogo_preparar(void);                 /* chamar no inicio */
 u8   jogo_carregar(const char *caminho, void (*progresso)(u32 feito, u32 total));
-/* os 512 bytes do cabecalho da ROM, tambem de .SMD (intercalado). 0 = ok */
-u8   jogo_ler_cabecalho(const char *caminho, u8 *cabecalho);
+u8   jogo_eh_smd(const char *caminho, u32 tam);
+/* os 512 bytes do cabecalho da ROM, tambem de .SMD (intercalado). 0 = ok.
+ * O arquivo (fat_arq_de) precisa de JOGO_CAB_BYTES: no .SMD o cabecalho
+ * fica dentro do primeiro bloco */
+#define JOGO_CAB_BYTES(smd) ((smd) ? 0x4200UL : 512UL)
+u8   jogo_ler_cabecalho_de(FatArq *a, u8 smd, u8 *cabecalho);
 void jogo_iniciar(void);                  /* nao volta */
 
 /* le/troca uma word da imagem pelo endereco do 68K, mantendo a soma */
