@@ -36,6 +36,7 @@
 
 	.set	VIGIA, 1
 	.include "linha_a.s"
+	.equ	VIGIA_REGS, LA_PILHA + 16	| d0-a6 do jogo enquanto o lancador salva
 
 	.text
 	.globl	vigia_vblank
@@ -118,7 +119,7 @@ vigia_somar:
 
 vigia_salvar:
 	move.w	#0x2700, sr
-	movem.l	d0-d7/a0-a6, -(sp)
+	movem.l	d0-d7/a0-a6, (VIGIA_REGS).l	| fora da pilha do jogo, que pode ser pequena
 	clr.w	(VIGIA_DADOS + V_SUJO).l
 	clr.w	(VIGIA_DADOS + V_QUIETOS).l
 	move.l	sp, (VIGIA_DADOS + V_SP).l
@@ -152,6 +153,6 @@ vigia_volta:
 1:	move.l	(a0)+, (a1)+
 	dbra	d0, 1b
 	movea.l	(VIGIA_DADOS + V_SP).l, sp
-	movem.l	(sp)+, d0-d7/a0-a6
+	movem.l	(VIGIA_REGS).l, d0-d7/a0-a6
 	bra.w	vigia_seguir
 residente_fim:

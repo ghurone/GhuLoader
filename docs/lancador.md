@@ -41,8 +41,13 @@ Jogos maiores que 4,8 MB carregam sem o passo 3 (sem save, cheats e ganchos), po
 | `$4E0000` | cópia da RAM do jogo enquanto o save vai para o cartão |
 | `$4F0000` | `linha_a.s` e o vigia |
 | `$4F1000` | dados do vigia |
+| `$4F1800` | estado do EEPROM imitado |
 | `$4F2000` | tabela de instruções do `linha_a.s` |
+| `$4F4000` | memória do EEPROM imitado (até 8 KB) |
+| `$4F6000-$4F6FFF` | pilha do `linha_a.s`; em `$4F7000`, a pilha do jogo; em `$4F7010`, os registradores do jogo enquanto o save vai para o cartão |
 | `$4F8000` | SRAM fora do lugar, em jogos de mais de 2 MB |
+
+O `linha_a.s` e o vigia não usam a pilha do jogo além dos 6 bytes que o 68000 empilha na exceção. Alguns jogos rodam com pilhas pequenas: as tarefas do Comix Zone têm uns 100 bytes, e a versão 1.1.2, que guardava ali os 15 registradores, estourava a pilha e travava o jogo na tela do primeiro episódio.
 
 ## Save
 

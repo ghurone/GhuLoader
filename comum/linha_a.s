@@ -15,11 +15,20 @@
 |   2 modo e registrador da fonte (8 = valor no registrador, 9 = sem fonte)
 |   4 modo e registrador do destino
 |   6 as words de extensao da instrucao original, na ordem
-| Quadro na pilha: d0-d7 em 0-28, a0-a6 em 32-56, SR em 60, PC em 62.
+| Quadro na pilha propria: d0-d7 em 0-28, a0-a6 em 32-56, SR em 60, PC em 62.
+|
+| A rotina roda numa pilha propria, fora da memoria do jogo: as tarefas do
+| Comix Zone tem pilhas de uns 100 bytes, e o quadro com os registradores
+| estourava a pilha delas. Na pilha do jogo fica so o SR e o PC que o 68000
+| empilha. A SDRAM ignora escrita de byte, entao o quadro so recebe word e long.
 
 	.ifndef	LINHA_A_TABELA
 	.equ	LINHA_A_TABELA, 0x4F2000
 	.endif
+	.ifndef	LA_PILHA
+	.equ	LA_PILHA, 0x4F7000
+	.endif
+	.equ	LA_SP, LA_PILHA			| long: a pilha do jogo, com SR e PC da excecao
 	.ifndef	SRAM_INI
 	.equ	SRAM_INI, 0x200000
 	.equ	SRAM_FIM, 0x400000
@@ -83,8 +92,14 @@
 	.globl	linha_a_fim
 	.even
 linha_a_ini:
+	ori.w	#0x0700, sr			| a pilha propria nao aguenta um gancho dentro de outro
+	move.l	sp, (LA_SP).l
+	lea	(LA_PILHA - 6).l, sp		| lugar do SR e do PC, copiados da pilha do jogo
 	movem.l	d0-d7/a0-a6, -(sp)
 	movea.l	sp, a6
+	movea.l	(LA_SP).l, a5
+	move.w	(a5)+, 60(a6)
+	move.l	(a5), 62(a6)
 	movea.l	62(a6), a5			| a5 = o $Axxx
 	move.w	(a5), d0
 	andi.l	#0x0fff, d0
@@ -188,15 +203,38 @@ la_scc:
 	bra.w	la_gravar
 
 la_gravar:
-	move.w	sr, d2
-	move.b	d2, 61(a6)			| flags novas para o programa
+	move.w	sr, d3
+	bsr	la_flags
 	bsr	la_escrever
 la_fim:
 	moveq	#0, d0
 	move.b	E_TAM(a4), d0
 	add.l	d0, 62(a6)			| pula a instrucao original inteira
+	moveq	#0, d1
+| d1 = bytes que a instrucao tirou da pilha do jogo com (a7)+: o SR e o PC
+| sobem junto
+la_sair:
+	movea.l	(LA_SP).l, a0
+	adda.w	d1, a0
+	move.w	60(a6), (a0)
+	move.l	62(a6), 2(a0)
+	move.l	a0, (LA_SP).l
 	movem.l	(sp)+, d0-d7/a0-a6
+	movea.l	(LA_SP).l, sp
 	rte
+
+| flags do programa (byte baixo de d3) no SR do quadro, como word; usa d4
+la_flags:
+	move.w	60(a6), d4
+	move.b	d3, d4
+	move.w	d4, 60(a6)
+	rts
+
+| topo da pilha do programa (o a7 de antes da excecao) em a0
+la_pilha_jogo:
+	movea.l	(LA_SP).l, a0
+	addq.l	#6, a0
+	rts
 
 | $A130F1 bit 0: SRAM no lugar do comeco da ROM ($200000). A SDRAM so tem
 | um lugar, entao a SRAM fica guardada em BANCO_GUARDA e as duas trocam.
@@ -204,8 +242,8 @@ la_banco:
 	bsr	la_fonte
 	move.w	60(a6), ccr			| flags como as de um move.b
 	tst.b	d0
-	move.w	sr, d2
-	move.b	d2, 61(a6)
+	move.w	sr, d3
+	bsr	la_flags
 	.ifdef	VIGIA
 	andi.w	#1, d0
 	cmp.w	(VIGIA_DADOS + V_BANCO).l, d0
@@ -274,7 +312,7 @@ la_dma:
 4:	move.w	d0, (a0)
 	tst.w	d0
 5:	move.w	sr, d3
-	move.b	d3, 61(a6)			| N e Z do valor, V e C zerados
+	bsr	la_flags			| N e Z do valor, V e C zerados
 	tst.b	d2
 	beq.s	6f
 	move.w	#0, (0xA11100).l
@@ -285,16 +323,7 @@ la_dma:
 	moveq	#0, d0
 	move.b	E_TAM(a4), d0
 	add.l	d0, 62(a6)
-	tst.w	d1
-	beq.s	8f
-	lea	66(a6), a0			| sobe d1 bytes o quadro (66 bytes)
-	lea	66(a6, d1.w), a1
-	moveq	#32, d3
-7:	move.w	-(a0), -(a1)
-	dbra	d3, 7b
-	adda.w	d1, sp
-8:	movem.l	(sp)+, d0-d7/a0-a6
-	rte
+	bra	la_sair
 | fonte do move de word/long em d0; d1 = bytes tirados da pilha com (a7)+
 la_dma_fonte:
 	move.b	E_SMODO(a4), d4
@@ -307,7 +336,7 @@ la_dma_fonte:
 	bne.s	1f
 	cmpi.w	#7, d5
 	bne.s	1f
-	lea	66(a6), a0			| (a7)+: topo da pilha do programa
+	bsr	la_pilha_jogo			| (a7)+
 	bsr.s	la_dma_ler
 	move.w	d6, d1
 	rts
@@ -320,7 +349,7 @@ la_dma_fonte:
 	move.l	32(a6, d5.w), d0		| An (a7: a pilha de antes)
 	cmpi.w	#28, d5
 	bne.s	9f
-	lea	66(a6), a0
+	bsr	la_pilha_jogo
 	move.l	a0, d0
 9:	moveq	#0, d1
 	rts
@@ -470,8 +499,7 @@ la_valor_an:
 	andi.w	#7, d5
 	cmpi.w	#7, d5
 	bne.s	1f
-	lea	66(a6), a0
-	rts
+	bra	la_pilha_jogo
 1:	move.w	d5, d3
 	lsl.w	#2, d3
 	movea.l	32(a6, d3.w), a0
